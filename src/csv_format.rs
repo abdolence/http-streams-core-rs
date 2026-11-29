@@ -1,6 +1,5 @@
 //! CSV, both directions.
 
-use crate::content_type::ContentType;
 use crate::csv_record_codec::{CsvFrameConfig, CsvRecordCodec};
 use crate::error::StreamError;
 use crate::format::{
@@ -8,6 +7,7 @@ use crate::format::{
     StreamFormatEncode,
 };
 use bytes::BytesMut;
+use mime::Mime;
 use serde::{Deserialize, Serialize};
 
 const CSV_CONTENT_TYPE: &str = "text/csv";
@@ -155,8 +155,8 @@ impl StreamFormat for CsvStreamFormat {
         CSV_CONTENT_TYPE
     }
 
-    fn accepts_content_type(&self, ct: &ContentType<'_>) -> bool {
-        ct.matches_any(CSV_ALIASES)
+    fn accepts_content_type(&self, content_type: &Mime) -> bool {
+        CSV_ALIASES.contains(&content_type.essence_str())
     }
 }
 

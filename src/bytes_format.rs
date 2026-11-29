@@ -1,13 +1,13 @@
 //! Raw bytes, optionally delimited, both directions.
 
 use crate::bytes_frame_codec::{BytesFrameCodec, CutAt};
-use crate::content_type::ContentType;
 use crate::error::StreamError;
 use crate::format::{
     DecodeOptions, DefaultFormat, IdentityParser, ItemEncoder, StreamFormat, StreamFormatDecode,
     StreamFormatEncode,
 };
 use bytes::{Bytes, BytesMut};
+use mime::Mime;
 
 const BYTES_CONTENT_TYPE: &str = "application/octet-stream";
 
@@ -117,7 +117,7 @@ impl StreamFormat for BytesStreamFormat {
     }
 
     /// Any body is a sequence of bytes, whatever it is labelled.
-    fn accepts_content_type(&self, _ct: &ContentType<'_>) -> bool {
+    fn accepts_content_type(&self, _content_type: &Mime) -> bool {
         true
     }
 }

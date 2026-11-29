@@ -2,12 +2,12 @@
 
 use crate::bytes_format::{BytesEncoder, BytesStreamFormat};
 use crate::bytes_frame_codec::{BytesFrameCodec, CutAt};
-use crate::content_type::ContentType;
 use crate::error::StreamError;
 use crate::format::{
     DecodeOptions, DefaultFormat, FrameParser, StreamFormat, StreamFormatDecode, StreamFormatEncode,
 };
 use bytes::Bytes;
+use mime::Mime;
 
 const TEXT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
@@ -67,11 +67,11 @@ impl StreamFormat for TextStreamFormat {
         TEXT_CONTENT_TYPE
     }
 
-    fn accepts_content_type(&self, ct: &ContentType<'_>) -> bool {
-        ct.matches("text/plain")
-            && ct.charset().is_none_or(|charset| {
-                charset.eq_ignore_ascii_case("utf-8") || charset.eq_ignore_ascii_case("us-ascii")
-            })
+    fn accepts_content_type(&self, content_type: &Mime) -> bool {
+        content_type.essence_str() == mime::TEXT_PLAIN.essence_str()
+            && content_type
+                .get_param(mime::CHARSET)
+                .is_none_or(|charset| charset == mime::UTF_8 || charset == "us-ascii")
     }
 }
 

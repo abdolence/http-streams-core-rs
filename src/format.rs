@@ -11,9 +11,9 @@
 //! [`tokio_util::codec::Encoder`] lacks (`FramedWrite` never calls anything at end of stream),
 //! and the reason this crate does not implement that trait.
 
-use crate::content_type::ContentType;
 use crate::error::StreamError;
 use bytes::{Bytes, BytesMut};
+use mime::Mime;
 
 /// Identity and content-type negotiation, shared by both directions.
 pub trait StreamFormat {
@@ -26,10 +26,18 @@ pub trait StreamFormat {
     /// Whether an incoming `Content-Type` should be accepted as this format.
     ///
     /// Implementations should ignore parameters unless one changes how the body must be read
-    /// (a text format checks [`ContentType::charset`]), and should accept the well-known
-    /// aliases for their wire format.
-    fn accepts_content_type(&self, ct: &ContentType<'_>) -> bool {
-        ct.matches(self.default_content_type())
+    /// (a text format checks the `charset`), and should accept the well-known aliases for their
+    /// wire format. `mime` lowercases the type, subtype and `charset` value when it parses, so
+    /// compare them with lowercase names.
+    ///
+    /// The default accepts an essence equal to [`default_content_type`], ignoring case, so a
+    /// format whose default carries parameters overrides it.
+    ///
+    /// [`default_content_type`]: StreamFormat::default_content_type
+    fn accepts_content_type(&self, content_type: &Mime) -> bool {
+        content_type
+            .essence_str()
+            .eq_ignore_ascii_case(self.default_content_type())
     }
 }
 

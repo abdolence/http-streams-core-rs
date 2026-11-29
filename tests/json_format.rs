@@ -297,22 +297,22 @@ async fn json_nl_survives_a_malformed_line() {
 
 #[tokio::test]
 async fn content_type_negotiation() {
-    use http_streams_core::{ContentType, StreamFormat};
+    use http_streams_core::StreamFormat;
 
     let array = JsonArrayStreamFormat::new();
     assert_eq!(array.default_content_type(), "application/json");
-    assert!(array.accepts_content_type(&ContentType::parse("application/json")));
-    assert!(array.accepts_content_type(&ContentType::parse("application/json; charset=utf-8")));
-    assert!(array.accepts_content_type(&ContentType::parse("APPLICATION/JSON")));
-    assert!(array.accepts_content_type(&ContentType::parse("application/cloudevents+json")));
-    assert!(!array.accepts_content_type(&ContentType::parse("text/json")));
+    assert!(array.accepts_content_type(&"application/json".parse().unwrap()));
+    assert!(array.accepts_content_type(&"application/json; charset=utf-8".parse().unwrap()));
+    assert!(array.accepts_content_type(&"APPLICATION/JSON".parse().unwrap()));
+    assert!(array.accepts_content_type(&"application/cloudevents+json".parse().unwrap()));
+    assert!(!array.accepts_content_type(&"text/json".parse().unwrap()));
 
     let nl = JsonNewLineStreamFormat::new();
     assert_eq!(nl.default_content_type(), "application/jsonstream");
-    assert!(nl.accepts_content_type(&ContentType::parse("application/jsonstream")));
-    assert!(nl.accepts_content_type(&ContentType::parse("application/x-ndjson")));
+    assert!(nl.accepts_content_type(&"application/jsonstream".parse().unwrap()));
+    assert!(nl.accepts_content_type(&"application/x-ndjson".parse().unwrap()));
     // RFC 7464 uses 0x1E separators, not newlines: accepting it would mis-decode.
-    assert!(!nl.accepts_content_type(&ContentType::parse("application/json-seq")));
+    assert!(!nl.accepts_content_type(&"application/json-seq".parse().unwrap()));
 }
 
 /// Like a JSON Lines record, an element that is valid JSON but not a `T` is an error item of its

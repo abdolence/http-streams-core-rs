@@ -51,7 +51,6 @@
 mod macros;
 
 pub mod buffer;
-pub mod content_type;
 pub mod error;
 pub mod format;
 pub mod progress;
@@ -107,12 +106,14 @@ cfg_json! {
 }
 
 pub use buffer::{buffer_bytes, buffer_ready_items};
-pub use content_type::ContentType;
 pub use error::{StreamError, StreamErrorKind};
 pub use format::{
     DecodeOptions, DefaultFormat, FrameParser, IdentityParser, ItemEncoder, StreamFormat,
     StreamFormatDecode, StreamFormatEncode, DEFAULT_BUF_CAPACITY,
 };
+/// Re-exported so that formats and their callers name the `mime` version
+/// [`StreamFormat::accepts_content_type`] takes.
+pub use mime;
 pub use progress::{
     count_bytes, count_items, instrument, Counting, Direction, ErrorInfo, Progress, ProgressItem,
     ProgressOptions, Side, StreamContext, StreamErrorHandler, StreamOutcome, StreamProgress,

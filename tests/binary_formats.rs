@@ -184,17 +184,17 @@ mod protobuf {
 
     #[tokio::test]
     async fn content_type_negotiation() {
-        use http_streams_core::{ContentType, StreamFormat};
+        use http_streams_core::StreamFormat;
 
         let format = ProtobufStreamFormat::new();
         assert_eq!(
             format.default_content_type(),
             "application/x-protobuf-stream"
         );
-        assert!(format.accepts_content_type(&ContentType::parse("application/x-protobuf-stream")));
-        assert!(format.accepts_content_type(&ContentType::parse("application/protobuf")));
+        assert!(format.accepts_content_type(&"application/x-protobuf-stream".parse().unwrap()));
+        assert!(format.accepts_content_type(&"application/protobuf".parse().unwrap()));
         // Accepting this would mean decoding any unlabelled binary body as protobuf frames.
-        assert!(!format.accepts_content_type(&ContentType::parse("application/octet-stream")));
+        assert!(!format.accepts_content_type(&"application/octet-stream".parse().unwrap()));
     }
 }
 
@@ -265,7 +265,7 @@ mod arrow_ipc {
 
     #[tokio::test]
     async fn content_type_negotiation() {
-        use http_streams_core::{ContentType, StreamFormat};
+        use http_streams_core::StreamFormat;
 
         let format = ArrowRecordBatchIpcStreamFormat::new(schema());
         assert_eq!(
@@ -273,8 +273,8 @@ mod arrow_ipc {
             "application/vnd.apache.arrow.stream"
         );
         assert!(
-            format.accepts_content_type(&ContentType::parse("application/vnd.apache.arrow.stream"))
+            format.accepts_content_type(&"application/vnd.apache.arrow.stream".parse().unwrap())
         );
-        assert!(!format.accepts_content_type(&ContentType::parse("application/json")));
+        assert!(!format.accepts_content_type(&"application/json".parse().unwrap()));
     }
 }

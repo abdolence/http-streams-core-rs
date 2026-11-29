@@ -1,6 +1,5 @@
 //! Length-prefixed protobuf, both directions.
 
-use crate::content_type::ContentType;
 use crate::error::StreamError;
 use crate::format::{
     DecodeOptions, DefaultFormat, IdentityParser, ItemEncoder, StreamFormat, StreamFormatDecode,
@@ -8,6 +7,7 @@ use crate::format::{
 };
 use crate::protobuf_len_codec::ProtobufLenPrefixCodec;
 use bytes::BytesMut;
+use mime::Mime;
 
 const PROTOBUF_CONTENT_TYPE: &str = "application/x-protobuf-stream";
 /// The stream type this crate emits, plus the two names used for a bare protobuf payload.
@@ -46,8 +46,8 @@ impl StreamFormat for ProtobufStreamFormat {
         PROTOBUF_CONTENT_TYPE
     }
 
-    fn accepts_content_type(&self, ct: &ContentType<'_>) -> bool {
-        ct.matches_any(PROTOBUF_ALIASES)
+    fn accepts_content_type(&self, content_type: &Mime) -> bool {
+        PROTOBUF_ALIASES.contains(&content_type.essence_str())
     }
 }
 

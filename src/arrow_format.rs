@@ -1,7 +1,6 @@
 //! Apache Arrow IPC, both directions.
 
 use crate::arrow_ipc_codec::ArrowIpcCodec;
-use crate::content_type::ContentType;
 use crate::error::StreamError;
 use crate::format::{
     DecodeOptions, IdentityParser, ItemEncoder, StreamFormat, StreamFormatDecode,
@@ -14,6 +13,7 @@ use arrow::ipc::writer::{
     write_message, DictionaryTracker, IpcDataGenerator, IpcWriteContext, IpcWriteOptions,
 };
 use bytes::{BufMut, BytesMut};
+use mime::Mime;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -71,8 +71,8 @@ impl StreamFormat for ArrowRecordBatchIpcStreamFormat {
         ARROW_CONTENT_TYPE
     }
 
-    fn accepts_content_type(&self, ct: &ContentType<'_>) -> bool {
-        ct.matches(ARROW_CONTENT_TYPE)
+    fn accepts_content_type(&self, content_type: &Mime) -> bool {
+        content_type.essence_str() == ARROW_CONTENT_TYPE
     }
 }
 

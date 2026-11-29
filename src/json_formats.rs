@@ -1,6 +1,5 @@
 //! JSON array and JSON Lines, both directions.
 
-use crate::content_type::ContentType;
 use crate::envelope::JsonPath;
 use crate::error::StreamError;
 use crate::format::{
@@ -11,6 +10,7 @@ use crate::json_array_codec::JsonArrayCodec;
 use crate::json_nl_codec::JsonNewLineCodec;
 use crate::json_path_cursor::{JsonPathCursor, PathEvent};
 use bytes::{BufMut, BytesMut};
+use mime::Mime;
 use serde::{Deserialize, Serialize};
 
 const JSON_ARRAY_BEGIN: &[u8] = b"[";
@@ -126,8 +126,9 @@ where
         JSON_ARRAY_CONTENT_TYPE
     }
 
-    fn accepts_content_type(&self, ct: &ContentType<'_>) -> bool {
-        ct.matches(JSON_ARRAY_CONTENT_TYPE) || ct.has_suffix("json")
+    fn accepts_content_type(&self, content_type: &Mime) -> bool {
+        content_type.essence_str() == JSON_ARRAY_CONTENT_TYPE
+            || content_type.suffix() == Some(mime::JSON)
     }
 }
 
@@ -300,8 +301,8 @@ impl StreamFormat for JsonNewLineStreamFormat {
         JSON_NL_CONTENT_TYPE
     }
 
-    fn accepts_content_type(&self, ct: &ContentType<'_>) -> bool {
-        ct.matches_any(JSON_NL_ALIASES)
+    fn accepts_content_type(&self, content_type: &Mime) -> bool {
+        JSON_NL_ALIASES.contains(&content_type.essence_str())
     }
 }
 

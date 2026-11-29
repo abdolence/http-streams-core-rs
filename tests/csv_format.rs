@@ -170,14 +170,14 @@ async fn a_header_that_fails_to_frame_is_reported() {
 
 #[tokio::test]
 async fn content_type_negotiation() {
-    use http_streams_core::{ContentType, StreamFormat};
+    use http_streams_core::StreamFormat;
 
     let format = CsvStreamFormat::default();
     assert_eq!(format.default_content_type(), "text/csv");
-    assert!(format.accepts_content_type(&ContentType::parse("text/csv")));
-    assert!(format.accepts_content_type(&ContentType::parse("text/csv; charset=utf-8")));
-    assert!(format.accepts_content_type(&ContentType::parse("application/csv")));
-    assert!(!format.accepts_content_type(&ContentType::parse("application/json")));
+    assert!(format.accepts_content_type(&"text/csv".parse().unwrap()));
+    assert!(format.accepts_content_type(&"text/csv; charset=utf-8".parse().unwrap()));
+    assert!(format.accepts_content_type(&"application/csv".parse().unwrap()));
+    assert!(!format.accepts_content_type(&"application/json".parse().unwrap()));
 }
 
 /// A CSV field may contain a newline when quoted, and this crate's own encoder emits exactly
