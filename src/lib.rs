@@ -64,7 +64,7 @@ cfg_arrow! {
 }
 
 cfg_protobuf! {
-    pub use protobuf_format::{ProtobufEncoder, ProtobufStreamFormat};
+    pub use protobuf_format::{ProtobufEncoder, ProtobufParser, ProtobufStreamFormat};
     pub use protobuf_len_codec::ProtobufLenPrefixCodec;
     mod protobuf_format;
     mod protobuf_len_codec;

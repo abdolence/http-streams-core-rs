@@ -23,7 +23,11 @@ where
     out
 }
 
-async fn decode_chunked<T, F>(format: &F, bytes: &[u8], chunk_size: usize) -> Vec<T>
+async fn decode_results<T, F>(
+    format: &F,
+    bytes: &[u8],
+    chunk_size: usize,
+) -> Vec<Result<T, StreamError>>
 where
     F: StreamFormatDecode<T>,
     F::Framer: 'static,
@@ -37,15 +41,25 @@ where
     let options = DecodeOptions::new();
     let framer = format.framer(&options);
     let parser = format.parser();
-    let results: Vec<Result<T, StreamError>> = Box::pin(decode_stream(
+    Box::pin(decode_stream(
         futures::stream::iter(chunks),
         framer,
         parser,
         &options,
     ))
     .collect()
-    .await;
-    results
+    .await
+}
+
+async fn decode_chunked<T, F>(format: &F, bytes: &[u8], chunk_size: usize) -> Vec<T>
+where
+    F: StreamFormatDecode<T>,
+    F::Framer: 'static,
+    F::Parser: 'static,
+    T: Send + 'static,
+{
+    decode_results(format, bytes, chunk_size)
+        .await
         .into_iter()
         .map(|r| r.expect("decoding must not fail"))
         .collect()
@@ -54,7 +68,7 @@ where
 #[cfg(feature = "protobuf")]
 mod protobuf {
     use super::*;
-    use http_streams_core::ProtobufStreamFormat;
+    use http_streams_core::{ProtobufStreamFormat, StreamErrorKind};
 
     #[derive(Clone, PartialEq, prost::Message)]
     struct Record {
@@ -180,6 +194,34 @@ mod protobuf {
             decoded, items,
             "no frame may be lost when the body arrives at once"
         );
+    }
+
+    /// The length prefix marks where the next message starts, so a message that is not a `T`
+    /// is an error item of its own, and the messages after it still decode.
+    #[tokio::test]
+    async fn a_message_that_does_not_decode_is_an_error_item_and_decoding_continues() {
+        let format = ProtobufStreamFormat::new();
+        let records = records();
+        // Field 1, `name`, holding one byte that is not UTF-8.
+        let not_a_record = [0x03, 0x0a, 0x01, 0xff];
+        let body = [
+            encode(&format, vec![records[0].clone()]).await,
+            not_a_record.to_vec(),
+            encode(&format, vec![records[1].clone()]).await,
+        ]
+        .concat();
+
+        for chunk_size in 1..=body.len() {
+            let results: Vec<Result<Record, StreamError>> =
+                decode_results(&format, &body, chunk_size).await;
+            assert_eq!(results.len(), 3, "failed at chunk size {chunk_size}");
+            assert_eq!(results[0].as_ref().unwrap(), &records[0]);
+            assert_eq!(
+                results[1].as_ref().unwrap_err().kind(),
+                StreamErrorKind::CodecError
+            );
+            assert_eq!(results[2].as_ref().unwrap(), &records[1]);
+        }
     }
 
     #[tokio::test]

@@ -1,19 +1,14 @@
 //! Decoding LEB128 length-prefixed protobuf messages.
 
 use crate::error::StreamError;
-use bytes::{Buf, BytesMut};
-use std::marker::PhantomData;
+use bytes::{Buf, Bytes, BytesMut};
 
-/// A [`Decoder`](tokio_util::codec::Decoder) that yields one message per length-prefixed frame.
+/// A [`Decoder`](tokio_util::codec::Decoder) that yields the bytes of each length-prefixed
+/// message, for [`ProtobufParser`](crate::ProtobufParser) to decode.
 #[derive(Clone, Debug)]
-pub struct ProtobufLenPrefixCodec<T> {
+pub struct ProtobufLenPrefixCodec {
     max_length: usize,
     cursor: ProtobufCursor,
-    /// `fn() -> T` rather than `T`: a bare `PhantomData<T>` would make this codec `!Send`
-    /// whenever `T` is, and the crates built on this one promise `Send` streams for item
-    /// types that carry no such bound. The item type is produced, never held, so this is also
-    /// the honest variance.
-    _ph: PhantomData<fn() -> T>,
 }
 
 #[derive(Clone, Debug)]
@@ -27,7 +22,7 @@ struct ProtobufCursor {
     expected_len: Option<usize>,
 }
 
-impl<T> ProtobufLenPrefixCodec<T> {
+impl ProtobufLenPrefixCodec {
     /// A codec that rejects any single message longer than `max_length` bytes.
     pub fn new_with_max_length(max_length: usize) -> Self {
         let initial_cursor = ProtobufCursor { expected_len: None };
@@ -35,18 +30,12 @@ impl<T> ProtobufLenPrefixCodec<T> {
         ProtobufLenPrefixCodec {
             max_length,
             cursor: initial_cursor,
-            _ph: PhantomData,
         }
     }
 }
 
-impl<T> tokio_util::codec::Decoder for ProtobufLenPrefixCodec<T>
-where
-    T: prost::Message + Default,
-{
-    /// Always `Ok(_)`: a message that fails to decode is reported as terminal, matching the
-    /// behaviour this codec has always had.
-    type Item = Result<T, StreamError>;
+impl tokio_util::codec::Decoder for ProtobufLenPrefixCodec {
+    type Item = Bytes;
     type Error = StreamError;
 
     fn decode(&mut self, buf: &mut BytesMut) -> Result<Option<Self::Item>, StreamError> {
@@ -87,9 +76,7 @@ where
 
             let obj_bytes = buf.copy_to_bytes(expected_len);
             self.cursor.expected_len = None;
-            return prost::Message::decode(obj_bytes)
-                .map(|item| Some(Ok(item)))
-                .map_err(StreamError::codec);
+            return Ok(Some(obj_bytes));
         }
     }
 
