@@ -11,6 +11,11 @@ use bytes::{Buf, BytesMut};
 ///
 /// Every error ends the stream: the decoder carries dictionary state across the whole stream,
 /// so a message it could not read leaves it unable to interpret the ones after it.
+///
+/// A body that ends inside a message is a [`CodecError`]. One that ends between messages is
+/// complete, with or without the end-of-stream marker.
+///
+/// [`CodecError`]: crate::StreamErrorKind::CodecError
 #[derive(Debug)]
 pub struct ArrowIpcCodec {
     max_length: usize,
@@ -67,6 +72,12 @@ impl tokio_util::codec::Decoder for ArrowIpcCodec {
     }
 
     fn decode_eof(&mut self, buf: &mut BytesMut) -> Result<Option<Self::Item>, StreamError> {
-        self.decode(buf)
+        match self.decode(buf)? {
+            Some(batch) => Ok(Some(batch)),
+            None => {
+                self.decoder.finish().map_err(StreamError::codec)?;
+                Ok(None)
+            }
+        }
     }
 }
