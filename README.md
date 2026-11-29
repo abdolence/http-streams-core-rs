@@ -22,20 +22,9 @@ You are unlikely to depend on this crate directly. It backs:
 - [axum-streams](https://github.com/abdolence/axum-streams-rs) for server support
 - [reqwest-streams](https://github.com/abdolence/reqwest-streams-rs) for client support
 
-Both re-export the types they expose, so downstream code names them through those crates rather
-than here.
-
-## Why this crate exists
-
-It was extracted from [axum-streams](https://github.com/abdolence/axum-streams-rs) and
-[reqwest-streams](https://github.com/abdolence/reqwest-streams-rs), which had grown up as a
-pair: one encoding response bodies on the server, the other decoding them on the client. Adding
-streaming *request* bodies meant each crate needed what the other already had, an encoder on
-the client and a decoder on the server, and the two had by then also grown near-identical
-progress and error handling independently of one another.
-
-Rather than duplicate either half, the shared parts moved here. Both crates became thin
-bindings over it, and a body encoded by one is now decoded by the same code in the other.
+Both are thin bindings over it, so a body encoded by one is decoded by the same code in the
+other, and both re-export the types they expose: downstream code names them through those crates
+rather than here.
 
 ## Quick start
 

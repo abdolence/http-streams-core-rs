@@ -94,8 +94,9 @@ pub trait FrameParser<F, T> {
 
 /// Yields frames unchanged, for formats whose frames are their items.
 ///
-/// Used by the bytes format, and by Arrow, which cannot frame a batch without reading it: its
-/// decoder needs the schema and dictionaries that came before.
+/// Used by the bytes format, and by Arrow, whose framer decodes the batches itself: that needs the
+/// schema and dictionaries that came earlier in the stream, and [`FrameParser::parse`] takes
+/// `&self` and keeps no state.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IdentityParser;
 
