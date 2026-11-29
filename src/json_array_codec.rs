@@ -1,17 +1,25 @@
 //! Decoding a JSON array into its elements, incrementally, whether the array is the whole body
-//! or sits at a path inside it.
+//! or sits at a path inside it, and the envelope around it.
 //!
 //! Elements of a JSON array are not self-delimiting: there is no marker that says "an element
 //! ends here" without tracking nesting, quoting and escaping. So the body goes through a
 //! tokeniser rather than a delimiter search, and only the bytes of the element in progress are
-//! kept.
+//! kept, with the envelope when the caller wants it.
 
 use crate::envelope::JsonPath;
 use crate::error::StreamError;
+use crate::format::DecodeOptions;
 use crate::json_cursor::JsonCursor;
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
+use futures::channel::oneshot;
+use futures::{Stream, StreamExt};
 use serde::Deserialize;
+use std::future::Future;
 use std::marker::PhantomData;
+use std::pin::Pin;
+use std::task::{ready, Context, Poll};
+use tokio_util::codec::FramedRead;
+use tokio_util::io::StreamReader;
 
 /// A [`Decoder`](tokio_util::codec::Decoder) that yields the elements of a JSON array.
 ///
@@ -73,5 +81,130 @@ where
             self.cursor.finish()?;
         }
         Ok(item)
+    }
+}
+
+/// Decodes the JSON array at `path` in a body, and the envelope around it as an `E`.
+///
+/// Returns the array's elements as a stream, and a future of the envelope: the body without
+/// the array's member. The member's key and array are cut out with one comma next to them, so
+/// `E` leaves that field out. Objects on the way to the array stay, empty if the array was all
+/// they held.
+///
+/// The elements decode as they do for [`JsonArrayStreamFormat::at_path`], with the same errors.
+/// The envelope is kept until the body ends, and the bytes kept for it are limited by
+/// [`DecodeOptions::max_obj_len`], as each element is: past it, the stream ends with a
+/// [`MaxLenReachedError`](crate::StreamErrorKind::MaxLenReachedError).
+///
+/// The future resolves once the stream has returned `None`, so await it after reading the
+/// elements: awaited first, by the task that holds the stream, it never resolves. It fails:
+///
+/// - with a copy of the error that ended the stream: the same kind, message and source text;
+/// - when the stream is dropped before its end;
+/// - when the envelope does not deserialise as `E`, which leaves the stream untouched.
+///
+/// [`JsonArrayStreamFormat::at_path`]: crate::JsonArrayStreamFormat::at_path
+///
+/// ```
+/// use bytes::Bytes;
+/// use futures::{stream, TryStreamExt};
+/// use http_streams_core::{decode_json_array_with_envelope, DecodeOptions};
+/// use serde::Deserialize;
+///
+/// #[derive(Deserialize)]
+/// struct Page {
+///     total: u32,
+/// }
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() -> Result<(), http_streams_core::StreamError> {
+/// let body = stream::iter([Ok(Bytes::from_static(br#"{"total":2,"items":[1,2]}"#))]);
+/// let (items, page) =
+///     decode_json_array_with_envelope::<Page, u32, _>(body, "items".into(), &DecodeOptions::new());
+///
+/// let items: Vec<u32> = items.try_collect().await?;
+/// assert_eq!(items, [1, 2]);
+/// assert_eq!(page.await?.total, 2);
+/// # Ok(())
+/// # }
+/// ```
+pub fn decode_json_array_with_envelope<'b, E, T, S>(
+    body: S,
+    path: JsonPath,
+    options: &DecodeOptions,
+) -> (
+    impl Stream<Item = Result<T, StreamError>> + Send + 'b,
+    impl Future<Output = Result<E, StreamError>> + Send + 'b,
+)
+where
+    E: for<'de> Deserialize<'de> + 'b,
+    T: for<'de> Deserialize<'de> + 'b,
+    S: Stream<Item = Result<Bytes, std::io::Error>> + Send + 'b,
+{
+    let codec = JsonArrayCodec {
+        cursor: JsonCursor::keeping_envelope(path, options.max_obj_len),
+        _ph: PhantomData,
+    };
+    let (sender, receiver) = oneshot::channel();
+    let elements = EnvelopedElements {
+        frames: FramedRead::with_capacity(
+            StreamReader::new(Box::pin(body)),
+            codec,
+            options.buf_capacity,
+        ),
+        envelope: Some(sender),
+    };
+    let envelope = async move {
+        let envelope = match receiver.await {
+            Ok(envelope) => envelope?,
+            Err(oneshot::Canceled) => {
+                return Err(StreamError::codec_message(
+                    "the array's elements were dropped before the end of the body",
+                ))
+            }
+        };
+        serde_json::from_slice(&envelope).map_err(StreamError::codec)
+    };
+    (elements, envelope)
+}
+
+/// The array's elements, which hand the envelope on once the body has been read to its end, or
+/// the error that ended it.
+struct EnvelopedElements<S, T> {
+    frames: FramedRead<StreamReader<Pin<Box<S>>, Bytes>, JsonArrayCodec<T>>,
+    envelope: Option<oneshot::Sender<Result<Vec<u8>, StreamError>>>,
+}
+
+impl<S, T> EnvelopedElements<S, T> {
+    fn hand_on(&mut self, envelope: Result<Vec<u8>, StreamError>) {
+        if let Some(sender) = self.envelope.take() {
+            // Fails only when the caller has dropped the envelope future, and so does not want it.
+            let _ = sender.send(envelope);
+        }
+    }
+}
+
+impl<S, T> Stream for EnvelopedElements<S, T>
+where
+    S: Stream<Item = Result<Bytes, std::io::Error>>,
+    T: for<'de> Deserialize<'de>,
+{
+    type Item = Result<T, StreamError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let frame = ready!(self.frames.poll_next_unpin(cx));
+        Poll::Ready(match frame {
+            Some(Ok(element)) => Some(element),
+            Some(Err(err)) => {
+                self.hand_on(Err(err.duplicate()));
+                Some(Err(err))
+            }
+            None => {
+                if let Some(envelope) = self.frames.decoder_mut().cursor.take_envelope() {
+                    self.hand_on(Ok(envelope));
+                }
+                None
+            }
+        })
     }
 }

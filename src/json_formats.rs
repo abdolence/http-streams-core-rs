@@ -68,7 +68,8 @@ impl JsonArrayStreamFormat {
     /// An array at `path`, inside objects that hold nothing else when encoding.
     ///
     /// The path `["result", "items"]` encodes as `{"result":{"items":[…]}}`. Decoding accepts
-    /// any other fields around the array and skips them.
+    /// any other fields around the array and skips them;
+    /// [`decode_json_array_with_envelope`](crate::decode_json_array_with_envelope) keeps them.
     pub fn at_path(path: impl Into<JsonPath>) -> JsonArrayStreamFormat<()> {
         JsonArrayStreamFormat {
             placement: ArrayPlacement::Path(path.into()),

@@ -95,7 +95,7 @@ cfg_json! {
     pub use json_formats::{
         JsonArrayEncoder, JsonArrayStreamFormat, JsonNewLineEncoder, JsonNewLineStreamFormat,
     };
-    pub use json_array_codec::JsonArrayCodec;
+    pub use json_array_codec::{decode_json_array_with_envelope, JsonArrayCodec};
     pub use json_nl_codec::JsonNewLineCodec;
     pub use envelope::{EmptyJsonPathError, JsonPath};
     pub mod envelope;

@@ -72,6 +72,17 @@ impl StreamError {
     pub fn io(source: impl Into<BoxedError>) -> Self {
         Self::new(StreamErrorKind::InputOutputError, Some(source.into()), None)
     }
+
+    /// A copy for a second receiver of the same failure: the kind and message, and the source
+    /// as text, because a source cannot be cloned.
+    #[cfg(feature = "json")]
+    pub(crate) fn duplicate(&self) -> Self {
+        Self::new(
+            self.kind,
+            self.source.as_ref().map(|source| source.to_string().into()),
+            self.message.clone(),
+        )
+    }
 }
 
 /// The kind of error that occurred.

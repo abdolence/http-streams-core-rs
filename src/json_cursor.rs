@@ -88,8 +88,8 @@ enum Phase {
     AfterTarget,
 }
 
-/// Where the decoder is in the body: the tokeniser's state, the place on the path, and how much
-/// of the buffer it has stepped through.
+/// Where the decoder is in the body: the tokeniser's state, the place on the path, how much of
+/// the buffer it has stepped through, and the envelope when it keeps one.
 #[derive(Debug, Clone)]
 pub struct JsonCursor {
     tokenizer: Tokenizer,
@@ -99,8 +99,50 @@ pub struct JsonCursor {
     key: Option<Vec<u8>>,
     /// Bytes at the front of the buffer that have been stepped through.
     scanned: usize,
-    /// The longest element allowed, in bytes.
+    /// The longest element allowed, in bytes, and the longest envelope.
     max_length: usize,
+    /// The document outside the array, when the caller wants it.
+    envelope: Option<Envelope>,
+}
+
+/// The document without the array's member, which is the array's key, the array, and one comma
+/// next to them.
+#[derive(Debug, Clone, Default)]
+struct Envelope {
+    bytes: Vec<u8>,
+    /// Where the array's member starts in `bytes`, with the separator before it, should the next
+    /// key of the object holding the array be the array's: just past the object's `{` or the
+    /// value of its last member.
+    member_start: usize,
+    /// The array's member was the first in its object, so the comma after it goes instead.
+    skip_comma: bool,
+}
+
+impl Envelope {
+    fn push(&mut self, byte: u8, max_length: usize) -> Result<(), StreamError> {
+        if self.skip_comma && !byte.is_ascii_whitespace() {
+            self.skip_comma = false;
+            if byte == b',' {
+                return Ok(());
+            }
+        }
+        if self.bytes.len() == max_length {
+            return Err(StreamError::max_len_reached(format!(
+                "the JSON around the array is longer than {max_length} bytes"
+            )));
+        }
+        self.bytes.push(byte);
+        Ok(())
+    }
+
+    fn mark_member_start(&mut self) {
+        self.member_start = self.bytes.len();
+    }
+
+    fn cut_member(&mut self, is_first: bool) {
+        self.bytes.truncate(self.member_start);
+        self.skip_comma = is_first;
+    }
 }
 
 impl JsonCursor {
@@ -115,6 +157,16 @@ impl JsonCursor {
             key: None,
             scanned: 0,
             max_length,
+            envelope: None,
+        }
+    }
+
+    /// A cursor like [`new`](Self::new) that also keeps the document outside the array, without
+    /// the array's member, and refuses it too past `max_length` bytes.
+    pub fn keeping_envelope(path: JsonPath, max_length: usize) -> Self {
+        Self {
+            envelope: Some(Envelope::default()),
+            ..Self::new(Some(path), max_length)
         }
     }
 
@@ -160,6 +212,13 @@ impl JsonCursor {
         }
     }
 
+    /// The envelope kept so far, if this cursor keeps one. It is whole once [`finish`] succeeds.
+    ///
+    /// [`finish`]: Self::finish
+    pub fn take_envelope(&mut self) -> Option<Vec<u8>> {
+        self.envelope.take().map(|envelope| envelope.bytes)
+    }
+
     /// Steps through `input` from the cursor's place, stopping right after the first event or at
     /// the end of `input`.
     ///
@@ -170,12 +229,33 @@ impl JsonCursor {
             let token = self.tokenizer.step(byte)?;
             if !matches!(token, Token::NumberEnd { .. }) {
                 self.scanned += 1;
+                self.keep(byte)?;
             }
             if let Some(event) = self.follow(token, byte)? {
                 return Ok(Some(event));
             }
         }
         Ok(None)
+    }
+
+    /// Adds a byte just consumed to the envelope, unless it belongs to the array's member.
+    fn keep(&mut self, byte: u8) -> Result<(), StreamError> {
+        let array_level = self.segments().len();
+        let is_outside_member = match self.phase {
+            Phase::Expecting { level } => level < array_level,
+            Phase::Seeking { .. } | Phase::AfterTarget => true,
+            Phase::InTarget | Phase::InElement => false,
+        };
+        match &mut self.envelope {
+            Some(envelope) if is_outside_member => envelope.push(byte, self.max_length),
+            _ => Ok(()),
+        }
+    }
+
+    /// The envelope, while the cursor is inside the object that holds the array's key.
+    fn envelope_at(&mut self, level: usize) -> Option<&mut Envelope> {
+        let holds_array_key = level + 1 == self.segments().len();
+        self.envelope.as_mut().filter(|_| holds_array_key)
     }
 
     fn check_element_length(&self, element_len: usize) -> Result<(), StreamError> {
@@ -236,6 +316,9 @@ impl JsonCursor {
                         level,
                         has_members: false,
                     };
+                    if let Some(envelope) = self.envelope_at(level) {
+                        envelope.mark_member_start();
+                    }
                     None
                 } else {
                     return Err(StreamError::codec_message(format!(
@@ -245,10 +328,6 @@ impl JsonCursor {
                 }
             }
             (Phase::Seeking { level, .. }, Token::KeyStart { level: at }) if at == level + 1 => {
-                self.phase = Phase::Seeking {
-                    level,
-                    has_members: true,
-                };
                 self.key = Some(vec![byte]);
                 None
             }
@@ -263,7 +342,7 @@ impl JsonCursor {
                 }
                 None
             }
-            (Phase::Seeking { level, .. }, Token::KeyEnd) => {
+            (Phase::Seeking { level, has_members }, Token::KeyEnd) => {
                 if let Some(mut raw) = self.key.take() {
                     raw.push(byte);
                     // A lone surrogate passes the tokeniser but not serde_json: such a key is
@@ -272,7 +351,23 @@ impl JsonCursor {
                         .is_ok_and(|key| key == self.segments()[level]);
                     if is_path_key {
                         self.phase = Phase::Expecting { level: level + 1 };
+                        if let Some(envelope) = self.envelope_at(level) {
+                            envelope.cut_member(!has_members);
+                        }
                     }
+                }
+                None
+            }
+            (
+                Phase::Seeking { level, .. },
+                Token::ValueEnd { level: at } | Token::NumberEnd { level: at },
+            ) if at == level + 1 => {
+                self.phase = Phase::Seeking {
+                    level,
+                    has_members: true,
+                };
+                if let Some(envelope) = self.envelope_at(level) {
+                    envelope.mark_member_start();
                 }
                 None
             }
