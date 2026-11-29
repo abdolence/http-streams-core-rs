@@ -16,7 +16,7 @@ pub struct JsonNewLineCodec {
 
 impl JsonNewLineCodec {
     /// A codec that rejects any single line longer than `max_length` bytes.
-    pub fn new_with_max_length(max_length: usize) -> Self {
+    pub(crate) fn new_with_max_length(max_length: usize) -> Self {
         Self {
             inner: LinesCodec::new_with_max_length(max_length),
         }

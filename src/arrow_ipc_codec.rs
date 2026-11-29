@@ -20,7 +20,7 @@ pub struct ArrowIpcCodec {
 
 impl ArrowIpcCodec {
     /// A codec that rejects any single batch longer than `max_length` bytes.
-    pub fn new_with_max_length(max_length: usize) -> Self {
+    pub(crate) fn new_with_max_length(max_length: usize) -> Self {
         ArrowIpcCodec {
             max_length,
             decoder: StreamDecoder::new(),

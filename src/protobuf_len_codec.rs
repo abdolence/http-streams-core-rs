@@ -24,7 +24,7 @@ struct ProtobufCursor {
 
 impl ProtobufLenPrefixCodec {
     /// A codec that rejects any single message longer than `max_length` bytes.
-    pub fn new_with_max_length(max_length: usize) -> Self {
+    pub(crate) fn new_with_max_length(max_length: usize) -> Self {
         let initial_cursor = ProtobufCursor { expected_len: None };
 
         ProtobufLenPrefixCodec {

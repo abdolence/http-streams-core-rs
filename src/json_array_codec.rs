@@ -43,12 +43,6 @@ pub struct JsonArrayCodec {
 }
 
 impl JsonArrayCodec {
-    /// A codec for a body that is a bare array, rejecting any element longer than `max_length`
-    /// bytes.
-    pub fn new_with_max_length(max_length: usize) -> Self {
-        Self::new(None, max_length)
-    }
-
     pub(crate) fn new(path: Option<JsonPath>, max_length: usize) -> Self {
         Self {
             cursor: JsonCursor::new(path, max_length),

@@ -63,7 +63,7 @@ pub struct CsvRecordCodec {
 
 impl CsvRecordCodec {
     /// A framer reading records per `config`, skipping a leading header row if `has_headers`.
-    pub fn new(config: CsvFrameConfig, has_headers: bool, max_len: usize) -> Self {
+    pub(crate) fn new(config: CsvFrameConfig, has_headers: bool, max_len: usize) -> Self {
         Self {
             core: config.build(),
             output: vec![0; INITIAL_FIELDS],

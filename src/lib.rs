@@ -84,7 +84,7 @@ cfg_text! {
 
 cfg_csv! {
     pub use csv_format::{CsvEncoder, CsvParser, CsvStreamFormat};
-    pub use csv_record_codec::{CsvFrameConfig, CsvRecordCodec};
+    pub use csv_record_codec::CsvRecordCodec;
     /// Re-exported so callers can configure [`CsvStreamFormat`] without depending on `csv`.
     pub use csv::{QuoteStyle, Terminator};
     mod csv_format;
@@ -99,7 +99,7 @@ cfg_json! {
     pub use json_array_codec::{decode_json_array_with_envelope, JsonArrayCodec};
     pub use json_nl_codec::JsonNewLineCodec;
     pub use envelope::{EmptyJsonPathError, JsonPath};
-    pub mod envelope;
+    mod envelope;
     mod json_array_codec;
     mod json_cursor;
     mod json_formats;
