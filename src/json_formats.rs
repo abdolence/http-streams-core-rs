@@ -104,6 +104,27 @@ impl JsonArrayStreamFormat {
     }
 }
 
+impl<E> JsonArrayStreamFormat<E>
+where
+    E: Serialize,
+{
+    /// The path to the array, or `None` when the array is the whole body.
+    ///
+    /// ```
+    /// use http_streams_core::{JsonArrayStreamFormat, JsonPath};
+    ///
+    /// let items = JsonPath::from("items");
+    /// assert_eq!(JsonArrayStreamFormat::at_path("items").path(), Some(&items));
+    /// assert_eq!(JsonArrayStreamFormat::new().path(), None);
+    /// ```
+    pub fn path(&self) -> Option<&JsonPath> {
+        match &self.placement {
+            ArrayPlacement::Root => None,
+            ArrayPlacement::Path(path) | ArrayPlacement::Envelope { path, .. } => Some(path),
+        }
+    }
+}
+
 impl Default for JsonArrayStreamFormat<()> {
     fn default() -> Self {
         Self::new()
@@ -256,13 +277,7 @@ where
     type Parser = IdentityParser;
 
     fn framer(&self, options: &DecodeOptions) -> Self::Framer {
-        let path = match &self.placement {
-            ArrayPlacement::Root => None,
-            ArrayPlacement::Path(path) | ArrayPlacement::Envelope { path, .. } => {
-                Some(path.clone())
-            }
-        };
-        JsonArrayCodec::new(path, options.max_obj_len)
+        JsonArrayCodec::new(self.path().cloned(), options.max_obj_len)
     }
 
     fn parser(&self) -> Self::Parser {
