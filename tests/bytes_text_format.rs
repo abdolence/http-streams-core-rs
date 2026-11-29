@@ -281,4 +281,35 @@ mod text_format {
         assert!(!format.accepts_content_type(&ContentType::parse("application/octet-stream")));
         assert!(!format.accepts_content_type(&ContentType::parse("application/json")));
     }
+
+    #[test]
+    fn utf8_compatible_charsets_are_accepted() {
+        let format = TextStreamFormat::new();
+        for raw in [
+            "text/plain; charset=UTF-8",
+            "text/plain; charset=\"utf-8\"",
+            "text/plain; charset=us-ascii",
+            "text/plain ; charset = US-ASCII",
+        ] {
+            assert!(
+                format.accepts_content_type(&ContentType::parse(raw)),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_charsets_are_rejected() {
+        let format = TextStreamFormat::new();
+        for raw in [
+            "text/plain; charset=utf-16le",
+            "text/plain; charset=iso-8859-1",
+            "text/plain; charset=",
+        ] {
+            assert!(
+                !format.accepts_content_type(&ContentType::parse(raw)),
+                "{raw}"
+            );
+        }
+    }
 }

@@ -1,28 +1,58 @@
 //! A deliberately tiny media-type parser.
 //!
 //! Only what content-type negotiation for streamed bodies actually needs: the essence
-//! (`type/subtype`) with parameters stripped, compared case-insensitively, plus awareness of
-//! the structured-suffix convention (`application/cloudevents+json`). Not the `mime` crate:
-//! neither dependent crate pulls it in today, and this is twenty lines.
+//! (`type/subtype`) compared case-insensitively, the `charset` parameter, and awareness of
+//! the structured-suffix convention (`application/cloudevents+json`). Other parameters are
+//! ignored. Not the `mime` crate: neither dependent crate pulls it in today, and this is a
+//! few dozen lines.
 
 /// A parsed `Content-Type` header value, borrowed from the header it came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContentType<'a> {
     essence: &'a str,
+    parameters: &'a str,
 }
 
 impl<'a> ContentType<'a> {
-    /// Parse a raw header value, discarding any parameters (`; charset=utf-8` and friends).
+    /// Parse a raw header value, keeping its parameters (`; charset=utf-8` and friends) for
+    /// [`charset`](Self::charset).
     ///
     /// Never fails: a value this cannot make sense of simply matches nothing.
     pub fn parse(raw: &'a str) -> Self {
-        let essence = raw.split(';').next().unwrap_or("").trim();
-        Self { essence }
+        let (essence, parameters) = raw.split_once(';').unwrap_or((raw, ""));
+        Self {
+            essence: essence.trim(),
+            parameters,
+        }
     }
 
     /// The `type/subtype`, with parameters and surrounding whitespace removed.
     pub fn essence(&self) -> &'a str {
         self.essence
+    }
+
+    /// The value of the `charset` parameter, unquoted, exactly as the header spelled it.
+    ///
+    /// The parameter name is matched ignoring ASCII case and whitespace around `;` and `=` is
+    /// ignored. When the parameter repeats, the first one wins. `None` when there is none.
+    pub fn charset(&self) -> Option<&'a str> {
+        let mut rest = self.parameters;
+        while !rest.is_empty() {
+            let (parameter, remainder) = split_parameter(rest);
+            rest = remainder;
+            if let Some((name, value)) = parameter.split_once('=') {
+                if name.trim().eq_ignore_ascii_case("charset") {
+                    let value = value.trim();
+                    return Some(
+                        value
+                            .strip_prefix('"')
+                            .and_then(|quoted| quoted.strip_suffix('"'))
+                            .unwrap_or(value),
+                    );
+                }
+            }
+        }
+        None
     }
 
     /// Whether the essence equals `other`, ignoring ASCII case.
@@ -54,6 +84,23 @@ impl<'a> ContentType<'a> {
             None => false,
         }
     }
+}
+
+/// Splits off the first parameter at a `;` that is not inside a quoted string, so that
+/// `note="a;charset=utf-16"` is one parameter, not two.
+fn split_parameter(parameters: &str) -> (&str, &str) {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (index, character) in parameters.char_indices() {
+        match character {
+            _ if escaped => escaped = false,
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            ';' if !in_quotes => return (&parameters[..index], &parameters[index + 1..]),
+            _ => {}
+        }
+    }
+    (parameters, "")
 }
 
 #[cfg(test)]
@@ -100,11 +147,37 @@ mod tests {
     }
 
     #[test]
+    fn charset_is_read_from_the_parameters() {
+        for (raw, expected) in [
+            ("text/plain", None),
+            ("text/plain;", None),
+            ("text/plain; format=flowed", None),
+            ("text/plain; charset=utf-8", Some("utf-8")),
+            ("text/plain;charset=UTF-8", Some("UTF-8")),
+            ("text/plain ; CharSet = utf-16le ", Some("utf-16le")),
+            ("text/plain; charset=\"utf-8\"", Some("utf-8")),
+            (
+                "text/plain; format=flowed; charset=iso-8859-1",
+                Some("iso-8859-1"),
+            ),
+            (
+                "text/plain; note=\"a;charset=utf-16\"; charset=utf-8",
+                Some("utf-8"),
+            ),
+            ("text/plain; charset=utf-8; charset=utf-16", Some("utf-8")),
+            ("text/plain; charset=", Some("")),
+        ] {
+            assert_eq!(ContentType::parse(raw).charset(), expected, "{raw}");
+        }
+    }
+
+    #[test]
     fn nonsense_matches_nothing() {
         let ct = ContentType::parse("");
         assert_eq!(ct.essence(), "");
         assert_eq!(ct.subtype(), "");
         assert!(!ct.matches("application/json"));
         assert!(!ct.has_suffix("json"));
+        assert_eq!(ct.charset(), None);
     }
 }

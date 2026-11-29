@@ -16,6 +16,10 @@ const TEXT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 /// Framed as [`BytesStreamFormat`] is: see there for the delimiter, its two modes and the frame
 /// length limit. With no delimiter, the default, items are written with nothing between them.
 ///
+/// Only `text/plain` bodies with no `charset`, `utf-8` or `us-ascii` (a subset of UTF-8) are
+/// accepted when negotiating a content type; any other charset would decode as garbage or fail
+/// part-way through the body.
+///
 /// Two things differ from bytes:
 ///
 /// - a frame cut at the length limit ends after the last whole character, so it may be up to
@@ -65,6 +69,9 @@ impl StreamFormat for TextStreamFormat {
 
     fn accepts_content_type(&self, ct: &ContentType<'_>) -> bool {
         ct.matches("text/plain")
+            && ct.charset().is_none_or(|charset| {
+                charset.eq_ignore_ascii_case("utf-8") || charset.eq_ignore_ascii_case("us-ascii")
+            })
     }
 }
 

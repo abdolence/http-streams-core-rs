@@ -25,8 +25,9 @@ pub trait StreamFormat {
 
     /// Whether an incoming `Content-Type` should be accepted as this format.
     ///
-    /// Implementations should be lenient about parameters, which [`ContentType`] has already
-    /// stripped, and should accept the well-known aliases for their wire format.
+    /// Implementations should ignore parameters unless one changes how the body must be read
+    /// (a text format checks [`ContentType::charset`]), and should accept the well-known
+    /// aliases for their wire format.
     fn accepts_content_type(&self, ct: &ContentType<'_>) -> bool {
         ct.matches(self.default_content_type())
     }
