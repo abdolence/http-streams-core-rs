@@ -1,6 +1,6 @@
 //! Decoding LEB128 length-prefixed protobuf messages.
 
-use crate::error::{StreamError, StreamErrorKind};
+use crate::error::StreamError;
 use bytes::{Buf, BytesMut};
 use std::marker::PhantomData;
 
@@ -89,9 +89,7 @@ where
             self.cursor.expected_len = None;
             return prost::Message::decode(obj_bytes)
                 .map(|item| Some(Ok(item)))
-                .map_err(|err| {
-                    StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None)
-                });
+                .map_err(StreamError::codec);
         }
     }
 
@@ -220,9 +218,5 @@ fn decode_varint_slice(bytes: &[u8]) -> Result<(u64, usize), StreamError> {
 
     // We have overrun the maximum size of a varint (10 bytes) or the final byte caused an overflow.
     // Assume the data is corrupt.
-    Err(StreamError::new(
-        StreamErrorKind::CodecError,
-        None,
-        Some("invalid varint".into()),
-    ))
+    Err(StreamError::codec_message("invalid varint"))
 }

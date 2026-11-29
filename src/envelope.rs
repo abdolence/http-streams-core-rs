@@ -4,18 +4,25 @@ use std::fmt;
 
 /// A path of object keys from the root of a JSON document to the streamed array.
 ///
-/// `JsonPath::new(["result", "page", "items"])` names the array in
-/// `{"result":{"page":{"items":[…]}}}`. Keys are literal: a `.`, `[` or `"` in a key is part of
-/// that key, never a separator or an escape.
+/// `["result", "page", "items"]` names the array in `{"result":{"page":{"items":[…]}}}`. Keys
+/// are literal: a `.`, `[` or `"` in a key is part of that key, never a separator or an escape.
 ///
-/// A single key converts from a string, so `"items".into()` names a top-level field.
+/// An array of keys, or a single key as a string, converts into a path. An empty array does not
+/// compile. Keys known only at run time go through [`JsonPath::new`], which can fail.
 ///
 /// ```
 /// use http_streams_core::JsonPath;
 ///
-/// let nested = JsonPath::new(["result", "page", "items"])?;
+/// let nested: JsonPath = ["result", "page", "items"].into();
 /// let top_level: JsonPath = "items".into();
+/// let from_runtime_keys = JsonPath::new(vec!["result".to_string(), "items".to_string()])?;
 /// # Ok::<(), http_streams_core::EmptyJsonPathError>(())
+/// ```
+///
+/// ```compile_fail
+/// use http_streams_core::JsonPath;
+///
+/// let _: JsonPath = [""; 0].into();
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct JsonPath {
@@ -51,6 +58,15 @@ impl From<&str> for JsonPath {
     }
 }
 
+impl<const N: usize> From<[&str; N]> for JsonPath {
+    fn from(keys: [&str; N]) -> Self {
+        const { assert!(N > 0, "a JSON path needs at least one key") };
+        Self {
+            segments: keys.into_iter().map(str::to_string).collect(),
+        }
+    }
+}
+
 impl From<String> for JsonPath {
     fn from(key: String) -> Self {
         Self {
@@ -81,6 +97,12 @@ impl std::error::Error for EmptyJsonPathError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_array_literal_is_the_same_path_as_new() {
+        let literal: JsonPath = ["result", "page", "items"].into();
+        assert_eq!(Ok(literal), JsonPath::new(["result", "page", "items"]));
+    }
 
     #[test]
     fn an_empty_path_is_rejected() {

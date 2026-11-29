@@ -2,7 +2,7 @@
 
 use crate::content_type::ContentType;
 use crate::csv_record_codec::{CsvFrameConfig, CsvRecordCodec};
-use crate::error::{StreamError, StreamErrorKind};
+use crate::error::StreamError;
 use crate::format::{
     DecodeOptions, DefaultFormat, FrameParser, ItemEncoder, StreamFormat, StreamFormatDecode,
     StreamFormatEncode,
@@ -181,16 +181,10 @@ where
             .writer_builder(write_headers)
             .from_writer(Vec::new());
 
-        writer
-            .serialize(item)
-            .map_err(|err| StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None))?;
-        writer
-            .flush()
-            .map_err(|err| StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None))?;
+        writer.serialize(item).map_err(StreamError::codec)?;
+        writer.flush().map_err(StreamError::codec)?;
 
-        let bytes = writer
-            .into_inner()
-            .map_err(|err| StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None))?;
+        let bytes = writer.into_inner().map_err(StreamError::codec)?;
 
         buf.extend_from_slice(&bytes);
         Ok(())
@@ -222,9 +216,7 @@ where
     T: for<'de> Deserialize<'de>,
 {
     fn parse(&self, frame: csv::ByteRecord) -> Result<T, StreamError> {
-        frame.deserialize(None).map_err(|err| {
-            StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None)
-        })
+        frame.deserialize(None).map_err(StreamError::codec)
     }
 }
 

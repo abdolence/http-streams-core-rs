@@ -56,10 +56,8 @@ impl tokio_util::codec::Decoder for ArrowIpcCodec {
         }
 
         if self.current_obj_len > self.max_length {
-            return Err(StreamError::new(
-                StreamErrorKind::MaxLenReachedError,
-                None,
-                Some("Object length exceeds the maximum length".into()),
+            return Err(StreamError::max_len_reached(
+                "Object length exceeds the maximum length",
             ));
         }
 

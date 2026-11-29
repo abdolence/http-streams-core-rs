@@ -1,12 +1,12 @@
 //! Apache Arrow IPC, both directions.
 
+use crate::arrow_ipc_codec::ArrowIpcCodec;
 use crate::content_type::ContentType;
-use crate::error::{StreamError, StreamErrorKind};
+use crate::error::StreamError;
 use crate::format::{
     DecodeOptions, IdentityParser, ItemEncoder, StreamFormat, StreamFormatDecode,
     StreamFormatEncode,
 };
-use crate::arrow_ipc_codec::ArrowIpcCodec;
 use arrow::array::RecordBatch;
 use arrow::datatypes::{Schema, SchemaRef};
 use arrow::error::ArrowError;
@@ -77,7 +77,7 @@ impl StreamFormat for ArrowRecordBatchIpcStreamFormat {
 }
 
 fn arrow_error(err: ArrowError) -> StreamError {
-    StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None)
+    StreamError::codec(err)
 }
 
 /// Per-stream state for [`ArrowRecordBatchIpcStreamFormat`].
@@ -126,9 +126,7 @@ impl ItemEncoder<RecordBatch> for ArrowIpcEncoder {
         }
 
         write_message(&mut writer, encoded_message, &self.options).map_err(arrow_error)?;
-        writer.flush().map_err(|err| {
-            StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None)
-        })
+        writer.flush().map_err(StreamError::codec)
     }
 
     /// The end-of-stream marker. Emitted only on a clean end, so a truncated body stays

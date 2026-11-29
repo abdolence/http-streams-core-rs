@@ -178,11 +178,7 @@ mod tests {
             buf: &mut BytesMut,
         ) -> Result<(), StreamError> {
             if self.fail_at == Some(index) {
-                return Err(StreamError::new(
-                    StreamErrorKind::CodecError,
-                    None,
-                    Some("boom".into()),
-                ));
+                return Err(StreamError::codec_message("boom"));
             }
             if index != 0 {
                 buf.extend_from_slice(b",");
