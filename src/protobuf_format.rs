@@ -2,11 +2,11 @@
 
 use crate::error::StreamError;
 use crate::format::{
-    DecodeOptions, DefaultFormat, IdentityParser, ItemEncoder, StreamFormat, StreamFormatDecode,
+    DecodeOptions, DefaultFormat, FrameParser, ItemEncoder, StreamFormat, StreamFormatDecode,
     StreamFormatEncode,
 };
 use crate::protobuf_len_codec::ProtobufLenPrefixCodec;
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use mime::Mime;
 
 const PROTOBUF_CONTENT_TYPE: &str = "application/x-protobuf-stream";
@@ -21,6 +21,11 @@ const PROTOBUF_ALIASES: &[&str] = &[
 ];
 
 /// Protobuf messages, each preceded by its length as a LEB128 varint.
+///
+/// When decoding, a message that does not decode as the item type is yielded as a
+/// [`StreamErrorKind::CodecError`] item, and decoding continues with the next message.
+///
+/// [`StreamErrorKind::CodecError`]: crate::StreamErrorKind::CodecError
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProtobufStreamFormat;
 
@@ -60,11 +65,8 @@ where
     T: prost::Message,
 {
     fn encode(&mut self, item: &T, _index: u64, buf: &mut BytesMut) -> Result<(), StreamError> {
-        let encoded = item.encode_to_vec();
-        let mut frame = Vec::with_capacity(encoded.len() + 10);
-        prost::encoding::encode_varint(encoded.len() as u64, &mut frame);
-        frame.extend(encoded);
-        buf.extend_from_slice(&frame);
+        item.encode_length_delimited(buf)
+            .map_err(StreamError::codec)?;
         Ok(())
     }
 }
@@ -80,19 +82,32 @@ where
     }
 }
 
+/// Decodes one framed protobuf message.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProtobufParser;
+
+impl<T> FrameParser<Bytes, T> for ProtobufParser
+where
+    T: prost::Message + Default,
+{
+    fn parse(&self, frame: Bytes) -> Result<T, StreamError> {
+        T::decode(frame).map_err(StreamError::codec)
+    }
+}
+
 impl<T> StreamFormatDecode<T> for ProtobufStreamFormat
 where
     T: prost::Message + Default,
 {
-    type Frame = Result<T, StreamError>;
-    type Framer = ProtobufLenPrefixCodec<T>;
-    type Parser = IdentityParser;
+    type Frame = Bytes;
+    type Framer = ProtobufLenPrefixCodec;
+    type Parser = ProtobufParser;
 
     fn framer(&self, options: &DecodeOptions) -> Self::Framer {
         ProtobufLenPrefixCodec::new_with_max_length(options.max_obj_len)
     }
 
     fn parser(&self) -> Self::Parser {
-        IdentityParser
+        ProtobufParser
     }
 }

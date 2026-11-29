@@ -63,7 +63,7 @@ pub struct CsvRecordCodec {
 
 impl CsvRecordCodec {
     /// A framer reading records per `config`, skipping a leading header row if `has_headers`.
-    pub fn new(config: CsvFrameConfig, has_headers: bool, max_len: usize) -> Self {
+    pub(crate) fn new(config: CsvFrameConfig, has_headers: bool, max_len: usize) -> Self {
         Self {
             core: config.build(),
             output: vec![0; INITIAL_FIELDS],
@@ -123,7 +123,10 @@ impl CsvRecordCodec {
                 .outlen
                 .saturating_add(self.endlen.saturating_mul(std::mem::size_of::<usize>()));
             if record_bytes > self.max_len {
-                return Err(StreamError::max_len_reached("Max record length reached"));
+                return Err(StreamError::max_len_reached(format!(
+                    "a record is longer than {} bytes",
+                    self.max_len
+                )));
             }
 
             match res {

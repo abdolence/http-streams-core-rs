@@ -1,9 +1,8 @@
 [package]
 categories = ["asynchronous", "network-programming", "web-programming"]
-description = "Framework-neutral HTTP body streaming formats: JSON/CSV/Protobuf/Arrow encode and decode"
+description = "Framework-neutral HTTP body streaming formats: JSON, CSV, Protobuf, Arrow, bytes and text, encode and decode"
 edition = "2021"
-rust-version = "1.85"
-homepage = "https://github.com/abdolence/http-streams-core-rs"
+rust-version = "1.88"
 repository = "https://github.com/abdolence/http-streams-core-rs"
 documentation = "https://docs.rs/http-streams-core"
 keywords = ["http", "web", "stream", "streaming"]

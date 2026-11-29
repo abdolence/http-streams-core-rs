@@ -1,10 +1,12 @@
 //! Driving an [`ItemEncoder`] or a [`Decoder`] over a stream.
 //!
-//! These two functions are the API boundary that keeps `tokio-util` an implementation detail:
-//! a dependent crate hands in a byte stream and gets items back (or vice versa) without ever
-//! naming `FramedRead`, `StreamReader` or [`Decoder`].
+//! These two functions hide `FramedRead` and `StreamReader`: a caller hands in a byte stream and
+//! gets items back (or vice versa). `tokio-util` 0.7 is still part of the public API, because
+//! [`StreamFormatDecode::Framer`] is a [`Decoder`]; the crate re-exports `Decoder` so that a
+//! format implemented elsewhere names the version this crate uses.
 //!
 //! [`Decoder`]: tokio_util::codec::Decoder
+//! [`StreamFormatDecode::Framer`]: crate::format::StreamFormatDecode::Framer
 
 use crate::error::StreamError;
 use crate::format::{DecodeOptions, FrameParser, ItemEncoder};
@@ -124,16 +126,15 @@ where
 
 /// Decode a stream of body chunks into a stream of items.
 ///
-/// The byte stream's error type is [`std::io::Error`] because that is what both hyper and
-/// reqwest body streams already produce, and what [`StreamReader`] requires.
+/// The byte stream's error type is [`std::io::Error`], which is what [`StreamReader`] requires
+/// and what HTTP body streams commonly produce.
 ///
 /// Framing errors and per-record deserialisation errors are flattened into one stream here,
 /// but the difference stays observable: after a framing error the stream ends, after a
 /// deserialisation error it continues with the next record.
 ///
 /// Note what is *not* required: `T: 'b`. Neither the framer nor the parser mentions `T` in its
-/// own type for formats that can separate the two, so callers are not forced to add an
-/// outlives bound to their public signatures.
+/// own type, so callers are not forced to add an outlives bound to their public signatures.
 pub fn decode_stream<'b, S, F, D, P, T>(
     stream: S,
     framer: D,

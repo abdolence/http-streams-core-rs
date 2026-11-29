@@ -60,8 +60,7 @@ impl CsvStreamFormat {
     /// Sets whether to use flexible serialize.
     ///
     /// Encode only. On the way back in, records are framed and deserialised one at a time, so
-    /// there is no "first record" to compare a field count against. That was already true of
-    /// the previous decoder, where a fresh reader was built per row.
+    /// there is no "first record" to compare a field count against.
     pub fn with_flexible(mut self, flexible: bool) -> Self {
         self.flexible = flexible;
         self
@@ -166,6 +165,7 @@ impl StreamFormat for CsvStreamFormat {
 /// first serialised record and there is no way to ask an existing writer to stop. The header
 /// therefore has to be produced by a writer configured for it, and every later row by one that
 /// is not.
+#[derive(Debug)]
 pub struct CsvEncoder {
     format: CsvStreamFormat,
 }
@@ -206,8 +206,7 @@ where
 
 /// Deserialises one framed CSV record.
 ///
-/// Positional, not by header name: the header row is consumed by the framer and discarded,
-/// which is the behaviour this pair of crates has always had.
+/// Positional, not by header name: the header row is consumed by the framer and discarded.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CsvParser;
 

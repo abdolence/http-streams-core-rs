@@ -23,7 +23,11 @@ where
     out
 }
 
-async fn decode_chunked<T, F>(format: &F, bytes: &[u8], chunk_size: usize) -> Vec<T>
+async fn decode_results<T, F>(
+    format: &F,
+    bytes: &[u8],
+    chunk_size: usize,
+) -> Vec<Result<T, StreamError>>
 where
     F: StreamFormatDecode<T>,
     F::Framer: 'static,
@@ -37,15 +41,25 @@ where
     let options = DecodeOptions::new();
     let framer = format.framer(&options);
     let parser = format.parser();
-    let results: Vec<Result<T, StreamError>> = Box::pin(decode_stream(
+    Box::pin(decode_stream(
         futures::stream::iter(chunks),
         framer,
         parser,
         &options,
     ))
     .collect()
-    .await;
-    results
+    .await
+}
+
+async fn decode_chunked<T, F>(format: &F, bytes: &[u8], chunk_size: usize) -> Vec<T>
+where
+    F: StreamFormatDecode<T>,
+    F::Framer: 'static,
+    F::Parser: 'static,
+    T: Send + 'static,
+{
+    decode_results(format, bytes, chunk_size)
+        .await
         .into_iter()
         .map(|r| r.expect("decoding must not fail"))
         .collect()
@@ -54,7 +68,7 @@ where
 #[cfg(feature = "protobuf")]
 mod protobuf {
     use super::*;
-    use http_streams_core::ProtobufStreamFormat;
+    use http_streams_core::{ProtobufStreamFormat, StreamErrorKind};
 
     #[derive(Clone, PartialEq, prost::Message)]
     struct Record {
@@ -182,6 +196,76 @@ mod protobuf {
         );
     }
 
+    /// The length prefix marks where the next message starts, so a message that is not a `T`
+    /// is an error item of its own, and the messages after it still decode.
+    #[tokio::test]
+    async fn a_message_that_does_not_decode_is_an_error_item_and_decoding_continues() {
+        let format = ProtobufStreamFormat::new();
+        let records = records();
+        // Field 1, `name`, holding one byte that is not UTF-8.
+        let not_a_record = [0x03, 0x0a, 0x01, 0xff];
+        let body = [
+            encode(&format, vec![records[0].clone()]).await,
+            not_a_record.to_vec(),
+            encode(&format, vec![records[1].clone()]).await,
+        ]
+        .concat();
+
+        for chunk_size in 1..=body.len() {
+            let results: Vec<Result<Record, StreamError>> =
+                decode_results(&format, &body, chunk_size).await;
+            assert_eq!(results.len(), 3, "failed at chunk size {chunk_size}");
+            assert_eq!(results[0].as_ref().unwrap(), &records[0]);
+            assert_eq!(
+                results[1].as_ref().unwrap_err().kind(),
+                StreamErrorKind::CodecError
+            );
+            assert_eq!(results[2].as_ref().unwrap(), &records[1]);
+        }
+    }
+
+    /// A body that ends inside a frame, whether in its length prefix or in its message, is an
+    /// error after the frames that did arrive, never a stream that finished cleanly.
+    #[tokio::test]
+    async fn a_body_cut_inside_a_frame_ends_with_an_error() {
+        let format = ProtobufStreamFormat::new();
+        let long_record = Record {
+            name: "x".repeat(500),
+            id: 7,
+        };
+        let whole_frames = encode(&format, records()).await.len();
+        let bytes = encode(&format, [records(), vec![long_record]].concat()).await;
+        assert!(
+            bytes[whole_frames] >= 0x80,
+            "the last frame needs a multi-byte length prefix"
+        );
+
+        // Inside the length prefix, just after it, inside the message, and one byte short.
+        let cuts = [
+            whole_frames + 1,
+            whole_frames + 2,
+            whole_frames + 3,
+            bytes.len() - 1,
+        ];
+        for cut in cuts {
+            for chunk_size in [1, cut] {
+                let results: Vec<Result<Record, StreamError>> =
+                    decode_results(&format, &bytes[..cut], chunk_size).await;
+                assert_eq!(
+                    results.len(),
+                    records().len() + 1,
+                    "cut at {cut}, chunk size {chunk_size}"
+                );
+                assert_eq!(results[..2].iter().flatten().count(), 2);
+                assert_eq!(
+                    results[2].as_ref().unwrap_err().kind(),
+                    StreamErrorKind::CodecError,
+                    "cut at {cut}, chunk size {chunk_size}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn content_type_negotiation() {
         use http_streams_core::StreamFormat;
@@ -260,6 +344,37 @@ mod arrow_ipc {
             }
             let decoded: Vec<RecordBatch> = decode_chunked(&format, &bytes, chunk_size).await;
             assert_eq!(decoded, batches(), "failed at chunk size {chunk_size}");
+        }
+    }
+
+    /// A body that ends inside an IPC message is an error after the batches that did arrive. A
+    /// body that ends between two messages is complete: the end-of-stream marker is optional.
+    #[tokio::test]
+    async fn a_body_cut_inside_a_message_ends_with_an_error() {
+        use http_streams_core::StreamErrorKind;
+
+        let format = ArrowRecordBatchIpcStreamFormat::new(schema());
+        let bytes = encode(&format, batches()).await;
+        let end_marker_len = 8;
+        let first_batch_end = encode(&format, batches()[..1].to_vec()).await.len() - end_marker_len;
+
+        let at_message_boundary: Vec<RecordBatch> =
+            decode_chunked(&format, &bytes[..first_batch_end], 64).await;
+        assert_eq!(at_message_boundary, batches()[..1].to_vec());
+
+        for (cut, batches_before_error) in [
+            (first_batch_end + 10, 1),
+            (bytes.len() - 5, 2),
+            (bytes.len() - 1, 2),
+        ] {
+            let results: Vec<Result<RecordBatch, StreamError>> =
+                decode_results(&format, &bytes[..cut], 64).await;
+            assert_eq!(results.len(), batches_before_error + 1, "cut at {cut}");
+            assert_eq!(
+                results[batches_before_error].as_ref().unwrap_err().kind(),
+                StreamErrorKind::CodecError,
+                "cut at {cut}"
+            );
         }
     }
 

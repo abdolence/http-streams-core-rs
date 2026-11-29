@@ -320,6 +320,28 @@ async fn json_nl_survives_a_malformed_line() {
     assert!(results[2].is_ok(), "a bad line must not end the stream");
 }
 
+/// A line that is not UTF-8 is as much a bad record as one that is not JSON: it is reported
+/// as an item, and the lines after it still decode.
+#[tokio::test]
+async fn json_nl_survives_a_line_that_is_not_utf8() {
+    let format = JsonNewLineStreamFormat::new();
+    let body = b"1\n\xff\n2\n3\n";
+
+    for chunk_size in 1..=body.len() {
+        let results: Vec<Result<u32, StreamError>> =
+            decode_chunked(&format, body, chunk_size).await;
+
+        assert_eq!(results.len(), 4, "chunk size {chunk_size}");
+        assert_eq!(*results[0].as_ref().unwrap(), 1);
+        assert_eq!(
+            results[1].as_ref().unwrap_err().kind(),
+            StreamErrorKind::CodecError
+        );
+        assert_eq!(*results[2].as_ref().unwrap(), 2);
+        assert_eq!(*results[3].as_ref().unwrap(), 3);
+    }
+}
+
 #[tokio::test]
 async fn content_type_negotiation() {
     use http_streams_core::StreamFormat;
@@ -378,21 +400,8 @@ async fn a_syntax_error_in_an_element_ends_the_stream() {
     }
 }
 
-/// A stray `}` at the top level used to underflow the nesting counter: a panic in debug, and
-/// in release a wrap to `usize::MAX` that silently corrupted framing for the rest of the body.
-/// Malformed input is untrusted input, so this has to be an error rather than either.
-#[tokio::test]
-async fn a_stray_closing_brace_is_an_error_not_a_panic() {
-    let format = JsonArrayStreamFormat::new();
-    let results: Vec<Result<u32, StreamError>> = decode_chunked(&format, b"[1, }, 2]", 9).await;
-
-    assert!(
-        results.iter().any(|r| r.is_err()),
-        "a stray closing brace must be reported: {results:?}"
-    );
-}
-
-/// The same byte arriving on its own, so the guard is exercised at a chunk boundary too.
+/// A stray `}` at the top level is an error at every chunk boundary, never a panic or a
+/// nesting count that wraps and corrupts the framing of the rest of the body.
 #[tokio::test]
 async fn a_stray_closing_brace_is_an_error_at_every_boundary() {
     let format = JsonArrayStreamFormat::new();

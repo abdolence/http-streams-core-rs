@@ -29,11 +29,6 @@ impl StreamError {
         self.kind
     }
 
-    /// The actual error that occurred.
-    pub fn source(&self) -> Option<&BoxedError> {
-        self.source.as_ref()
-    }
-
     /// The message associated with the error.
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
@@ -41,10 +36,9 @@ impl StreamError {
 
     /// Takes the error apart, giving up ownership of its cause.
     ///
-    /// Exists so a binding crate can wrap its own error type to pass it through this crate's
-    /// pipeline and then recover the *original* on the way out, by downcasting the returned
-    /// source. Without that, a round trip would leave the caller's error nested inside a
-    /// `StreamError` inside their own error type, changing what their callbacks see.
+    /// Lets a caller that carried its own error type through this crate's pipeline as the
+    /// cause of a `StreamError` recover the original by downcasting the returned source,
+    /// instead of finding it nested inside a `StreamError`.
     pub fn into_parts(self) -> (StreamErrorKind, Option<BoxedError>, Option<String>) {
         (self.kind, self.source, self.message)
     }
@@ -75,9 +69,6 @@ impl StreamError {
 }
 
 /// The kind of error that occurred.
-///
-/// Variant names are inherited from `reqwest-streams`, whose public `StreamBodyKind` is a
-/// renamed re-export of this type: renaming them would break downstream `match` arms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StreamErrorKind {
@@ -150,10 +141,30 @@ impl fmt::Display for StreamError {
     }
 }
 
-impl std::error::Error for StreamError {}
+impl std::error::Error for StreamError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.source
+            .as_deref()
+            .map(|source| source as &(dyn std::error::Error + 'static))
+    }
+}
 
 impl From<std::io::Error> for StreamError {
     fn from(err: std::io::Error) -> Self {
         StreamError::new(StreamErrorKind::InputOutputError, Some(Box::new(err)), None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::error::Error;
+
+    #[test]
+    fn the_cause_is_reachable_through_the_error_trait() {
+        let err = StreamError::codec(std::io::Error::other("cause"));
+
+        let source = err.source().expect("the cause is the error's source");
+        assert!(source.downcast_ref::<std::io::Error>().is_some());
     }
 }

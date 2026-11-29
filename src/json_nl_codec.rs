@@ -4,74 +4,55 @@
 //! ever be a record separator and a line split is safe.
 
 use crate::error::StreamError;
-use bytes::BytesMut;
-use serde::Deserialize;
-use std::marker::PhantomData;
-use tokio_util::codec::{Decoder, LinesCodec, LinesCodecError};
+use bytes::{Bytes, BytesMut};
+use tokio_util::codec::{AnyDelimiterCodec, AnyDelimiterCodecError, Decoder};
 
-/// A [`Decoder`] that yields one deserialised item per line.
-#[derive(Debug)]
-pub struct JsonNewLineCodec<T> {
-    inner: LinesCodec,
-    /// `fn() -> T` rather than `T`: a bare `PhantomData<T>` would make this codec `!Send`
-    /// whenever `T` is, and the crates built on this one promise `Send` streams for item
-    /// types that carry no such bound. The item type is produced, never held, so this is also
-    /// the honest variance.
-    _ph: PhantomData<fn() -> T>,
-}
-
-impl<T> JsonNewLineCodec<T> {
-    /// A codec that rejects any single line longer than `max_length` bytes.
-    pub fn new_with_max_length(max_length: usize) -> Self {
-        Self {
-            inner: LinesCodec::new_with_max_length(max_length),
-            _ph: PhantomData,
-        }
-    }
-}
-
-/// Framing failures are told apart from deserialisation failures, so that a line which blew the
-/// length limit reports as [`MaxLenReachedError`] rather than as a generic codec error.
+/// A [`Decoder`] that yields each line, without its `\n`, for [`JsonParser`](crate::JsonParser)
+/// to deserialise.
 ///
-/// [`MaxLenReachedError`]: StreamErrorKind::MaxLenReachedError
-fn frame_error(err: LinesCodecError) -> StreamError {
-    match err {
-        LinesCodecError::MaxLineLengthExceeded => {
-            StreamError::max_len_reached("Max line length reached")
+/// Lines are split as bytes, never decoded as text: a line that is not UTF-8 is then a
+/// deserialisation error in the parser, which the stream survives, rather than a framing error,
+/// which ends it.
+#[derive(Debug)]
+pub struct JsonNewLineCodec {
+    inner: AnyDelimiterCodec,
+    max_length: usize,
+}
+
+impl JsonNewLineCodec {
+    /// A codec that rejects any single line longer than `max_length` bytes.
+    pub(crate) fn new_with_max_length(max_length: usize) -> Self {
+        Self {
+            inner: AnyDelimiterCodec::new_with_max_length(b"\n".to_vec(), Vec::new(), max_length),
+            max_length,
         }
-        LinesCodecError::Io(err) => StreamError::from(err),
+    }
+
+    /// Framing failures are told apart from deserialisation failures, so that a line which blew
+    /// the length limit reports as [`MaxLenReachedError`] rather than as a generic codec error.
+    ///
+    /// [`MaxLenReachedError`]: crate::StreamErrorKind::MaxLenReachedError
+    fn frame_error(&self, err: AnyDelimiterCodecError) -> StreamError {
+        match err {
+            AnyDelimiterCodecError::MaxChunkLengthExceeded => StreamError::max_len_reached(
+                format!("a line is longer than {} bytes", self.max_length),
+            ),
+            AnyDelimiterCodecError::Io(err) => StreamError::from(err),
+        }
     }
 }
 
-/// A line that fails to parse is yielded as an error **item**, not as the decoder's error:
-/// the line framed correctly, so the decoder knows exactly where the next one starts and the
-/// stream carries on. Returning the decoder's `Error` here would make one bad line silently
-/// truncate the rest of the body, because `FramedRead` latches its error state.
-fn parse<T>(line: &str) -> Option<Result<T, StreamError>>
-where
-    T: for<'de> Deserialize<'de>,
-{
-    Some(serde_json::from_str(line).map_err(StreamError::codec))
-}
-
-impl<T> Decoder for JsonNewLineCodec<T>
-where
-    T: for<'de> Deserialize<'de>,
-{
-    type Item = Result<T, StreamError>;
+impl Decoder for JsonNewLineCodec {
+    type Item = Bytes;
     type Error = StreamError;
 
     fn decode(&mut self, buf: &mut BytesMut) -> Result<Option<Self::Item>, StreamError> {
-        match self.inner.decode(buf).map_err(frame_error)? {
-            Some(line) => Ok(parse(&line)),
-            None => Ok(None),
-        }
+        self.inner.decode(buf).map_err(|err| self.frame_error(err))
     }
 
     fn decode_eof(&mut self, buf: &mut BytesMut) -> Result<Option<Self::Item>, StreamError> {
-        match self.inner.decode_eof(buf).map_err(frame_error)? {
-            Some(line) => Ok(parse(&line)),
-            None => Ok(None),
-        }
+        self.inner
+            .decode_eof(buf)
+            .map_err(|err| self.frame_error(err))
     }
 }

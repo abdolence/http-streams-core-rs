@@ -15,14 +15,6 @@
 //! Both re-export the types they expose, so downstream code names them through those crates
 //! rather than here.
 //!
-//! # Why this crate exists
-//!
-//! It was extracted from those two, which had grown up as a pair: one encoding response bodies
-//! on the server, the other decoding them on the client. Adding streaming *request* bodies
-//! meant each needed what the other already had, and the two had by then also grown
-//! near-identical progress and error handling independently. The shared parts moved here so a
-//! body encoded by one is decoded by the same code in the other.
-//!
 //! # Features
 //!
 //! **Note:** the `default` features do not include any formats.
@@ -64,7 +56,7 @@ cfg_arrow! {
 }
 
 cfg_protobuf! {
-    pub use protobuf_format::{ProtobufEncoder, ProtobufStreamFormat};
+    pub use protobuf_format::{ProtobufEncoder, ProtobufParser, ProtobufStreamFormat};
     pub use protobuf_len_codec::ProtobufLenPrefixCodec;
     mod protobuf_format;
     mod protobuf_len_codec;
@@ -84,7 +76,7 @@ cfg_text! {
 
 cfg_csv! {
     pub use csv_format::{CsvEncoder, CsvParser, CsvStreamFormat};
-    pub use csv_record_codec::{CsvFrameConfig, CsvRecordCodec};
+    pub use csv_record_codec::CsvRecordCodec;
     /// Re-exported so callers can configure [`CsvStreamFormat`] without depending on `csv`.
     pub use csv::{QuoteStyle, Terminator};
     mod csv_format;
@@ -94,11 +86,12 @@ cfg_csv! {
 cfg_json! {
     pub use json_formats::{
         JsonArrayEncoder, JsonArrayStreamFormat, JsonNewLineEncoder, JsonNewLineStreamFormat,
+        JsonParser,
     };
     pub use json_array_codec::{decode_json_array_with_envelope, JsonArrayCodec};
     pub use json_nl_codec::JsonNewLineCodec;
     pub use envelope::{EmptyJsonPathError, JsonPath};
-    pub mod envelope;
+    mod envelope;
     mod json_array_codec;
     mod json_cursor;
     mod json_formats;
@@ -120,6 +113,9 @@ pub use progress::{
     StreamProgressHandler, DEFAULT_PROGRESS_INTERVAL,
 };
 pub use stream::{decode_stream, encode_stream};
+/// Re-exported so that formats and their callers name the `tokio-util` version
+/// [`StreamFormatDecode::Framer`] is a [`Decoder`] of.
+pub use tokio_util::codec::Decoder;
 
 /// Alias for the [`Result`] type produced by streaming a body in either direction.
 pub type StreamResult<T> = std::result::Result<T, StreamError>;

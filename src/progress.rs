@@ -1,13 +1,8 @@
 //! Accounting and observability for one streamed body, in either direction.
 //!
-//! This is the merge of two implementations that had independently converged on the same
-//! design (`axum-streams`' `progress.rs` and `reqwest-streams`' `observability.rs`), and it
-//! takes the union of their behaviour. Both dependents drive it; neither owns a copy.
-//!
-//! Unlike an earlier design, the tracing callsites live **here** rather than in the binding
-//! crates. `tracing` bakes a span's name and target into a `static Metadata`, so they cannot be
-//! passed in at runtime; keeping them here means one target, `http_streams_core`, with the
-//! direction carried as a span field instead.
+//! The tracing callsites live in this module, so that every stream reports under one target,
+//! `http_streams_core`, with the direction carried as a span field. `tracing` bakes a span's
+//! name and target into a `static Metadata`, so they cannot be passed in at runtime.
 
 use crate::error::StreamError;
 use bytes::Bytes;
@@ -113,11 +108,7 @@ pub type StreamErrorHandler = Arc<dyn Fn(&StreamError) + Send + Sync + 'static>;
 /// Called for every progress report, interim and terminal.
 pub type StreamProgressHandler = Arc<dyn Fn(&StreamProgress) + Send + Sync + 'static>;
 
-/// The direction-neutral subset of the dependents' options structs.
-///
-/// Both `StreamBodyAsOptions` and `ReqwestStreamOptions` keep their own definitions, because they
-/// carry direction-specific fields, and neither could add inherent builder methods to a type
-/// defined here (E0116). Each builds one of these internally instead.
+/// How a stream reports its progress and errors, whichever direction it flows.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct ProgressOptions {
@@ -167,6 +158,17 @@ impl ProgressOptions {
     }
 }
 
+impl std::fmt::Debug for ProgressOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProgressOptions")
+            .field("on_error", &self.on_error.is_some())
+            .field("on_progress", &self.on_progress.is_some())
+            .field("progress_interval", &self.progress_interval)
+            .field("progress_items", &self.progress_items)
+            .finish()
+    }
+}
+
 impl Default for ProgressOptions {
     fn default() -> Self {
         Self::new()
@@ -182,10 +184,9 @@ impl Default for ProgressOptions {
 pub struct StreamContext {
     /// The format's [`format_name`](crate::StreamFormat::format_name).
     ///
-    /// `Cow` rather than `&'static str` because `axum-streams`' long-standing public
-    /// `StreamingFormat::format_name` returns a borrowed `&str`, and that signature cannot
-    /// change without breaking the third-party implementations it was made public for.
-    /// Core's own formats all return `&'static str` and so allocate nothing.
+    /// `Cow` rather than `&'static str`, so that a name which is not `'static`, such as a
+    /// borrowed `&str` from a third-party format, is stored as an owned `String`. This crate's
+    /// own formats return `&'static str` and allocate nothing.
     pub format: std::borrow::Cow<'static, str>,
     /// Request or response body.
     pub direction: Direction,
@@ -251,13 +252,21 @@ impl StreamContext {
 
 /// What the accounting needs to know about an error passing through a stream.
 ///
-/// Deliberately not `&StreamError`: a binding crate's pipeline carries that crate's own error
-/// type, `axum::Error` say, and it could not implement a trait from here for it anyway,
-/// since both the trait and the type would be foreign to it (orphan rule). Everything the
-/// accounting actually needs is a `Display` and, when available, the typed error.
+/// Not `&StreamError`, so that a stream whose error is another [`std::error::Error`] type is
+/// accounted for too. Everything the accounting needs is a `Display` and, when the error is a
+/// [`StreamError`], the typed error.
 pub struct ErrorInfo<'a> {
     display: &'a dyn std::fmt::Display,
     stream_error: Option<&'a StreamError>,
+}
+
+impl std::fmt::Debug for ErrorInfo<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ErrorInfo")
+            .field("display", &format_args!("{}", self.display))
+            .field("stream_error", &self.stream_error)
+            .finish()
+    }
 }
 
 impl<'a> ErrorInfo<'a> {
@@ -281,15 +290,15 @@ impl<'a> ErrorInfo<'a> {
 ///
 /// A `T` that appeared only in a `where` clause would be an unconstrained type parameter
 /// (E0207), and a `PhantomData<T>` would drag `T`'s auto traits into the stream's type, which
-/// would break any binding whose `T` carries no `Send + 'b` bound even though the method it
-/// backs promises a `Send` stream. `reqwest-streams`' CSV reader is one such.
+/// would break any caller whose `T` carries no `Send + 'b` bound even though the method it
+/// backs promises a `Send` stream.
 pub trait ProgressItem {
     /// The error this item carries, if it is one.
     fn progress_error(&self) -> Option<ErrorInfo<'_>>;
 }
 
-/// Covers every `Result` whose error is a standard error, so binding crates get this for their
-/// own error types without implementing anything.
+/// Covers every `Result` whose error is a standard error, so a stream of any error type is
+/// accounted for without implementing anything.
 impl<T, E> ProgressItem for Result<T, E>
 where
     E: std::error::Error + 'static,
@@ -477,9 +486,8 @@ impl ProgressState {
             "An error occurred while streaming an HTTP body"
         );
 
-        // Only fires for streams that carry `StreamError`s. A binding whose pipeline uses its
-        // own error type reports through its own typed callback instead, so that the closure
-        // its users already wrote keeps compiling.
+        // The handler takes a `StreamError`, so it fires only for streams that carry one. An
+        // error of any other type is counted and traced, but cannot be handed to it.
         if let (Some(handler), Some(err)) = (&self.on_error, info.stream_error()) {
             handler(err);
         }
@@ -657,9 +665,8 @@ impl Progress {
 
     /// Count one item.
     ///
-    /// A no-op when nobody is listening. Provided for bindings that cannot use
-    /// [`count_items`] because their pipeline's item type carries no `'static`-ish bound:
-    /// applying a combinator would force one onto their public signature.
+    /// A no-op when nobody is listening. For pipelines that cannot use [`count_items`], because
+    /// applying a combinator would force a bound onto the item type.
     pub fn record_item(&self) {
         if let Some(state) = &self.0 {
             state.record_item();
@@ -673,6 +680,14 @@ impl Progress {
         if let Some(state) = &self.0 {
             state.record_bytes(len);
         }
+    }
+}
+
+impl std::fmt::Debug for Progress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Progress")
+            .field("enabled", &self.is_enabled())
+            .finish()
     }
 }
 

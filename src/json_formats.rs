@@ -3,13 +3,13 @@
 use crate::envelope::JsonPath;
 use crate::error::StreamError;
 use crate::format::{
-    DecodeOptions, DefaultFormat, IdentityParser, ItemEncoder, StreamFormat, StreamFormatDecode,
+    DecodeOptions, DefaultFormat, FrameParser, ItemEncoder, StreamFormat, StreamFormatDecode,
     StreamFormatEncode,
 };
 use crate::json_array_codec::JsonArrayCodec;
 use crate::json_cursor::ArraySlot;
 use crate::json_nl_codec::JsonNewLineCodec;
-use bytes::{BufMut, BytesMut};
+use bytes::{BufMut, Bytes, BytesMut};
 use mime::Mime;
 use serde::{Deserialize, Serialize};
 
@@ -161,6 +161,7 @@ where
 /// fail and the failure must be reported through the stream rather than panicking.
 ///
 /// [`encoder`]: StreamFormatEncode::encoder
+#[derive(Debug)]
 pub struct JsonArrayEncoder {
     framing: Result<ArrayFraming, Option<StreamError>>,
 }
@@ -179,6 +180,7 @@ impl JsonArrayEncoder {
 }
 
 /// The bytes around the array's elements.
+#[derive(Debug)]
 struct ArrayFraming {
     prologue: Vec<u8>,
     epilogue: Vec<u8>,
@@ -267,25 +269,44 @@ where
     }
 }
 
+/// Deserialises one JSON array element or JSON Lines record.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct JsonParser;
+
+impl<T> FrameParser<Bytes, T> for JsonParser
+where
+    T: for<'de> Deserialize<'de>,
+{
+    fn parse(&self, frame: Bytes) -> Result<T, StreamError> {
+        serde_json::from_slice(&frame).map_err(StreamError::codec)
+    }
+}
+
 impl<T, E> StreamFormatDecode<T> for JsonArrayStreamFormat<E>
 where
     T: for<'de> Deserialize<'de>,
     E: Serialize,
 {
-    type Frame = Result<T, StreamError>;
-    type Framer = JsonArrayCodec<T>;
-    type Parser = IdentityParser;
+    type Frame = Bytes;
+    type Framer = JsonArrayCodec;
+    type Parser = JsonParser;
 
     fn framer(&self, options: &DecodeOptions) -> Self::Framer {
         JsonArrayCodec::new(self.path().cloned(), options.max_obj_len)
     }
 
     fn parser(&self) -> Self::Parser {
-        IdentityParser
+        JsonParser
     }
 }
 
 /// JSON Lines: one JSON value per line, newline-terminated.
+///
+/// When decoding, a line that does not deserialise as the item type, whether because it is not
+/// JSON or not UTF-8, is yielded as an error item, and decoding continues with the next line. A
+/// line longer than the length limit ends the stream with a [`MaxLenReachedError`].
+///
+/// [`MaxLenReachedError`]: crate::StreamErrorKind::MaxLenReachedError
 #[derive(Debug, Clone, Copy, Default)]
 pub struct JsonNewLineStreamFormat;
 
@@ -346,15 +367,15 @@ impl<T> StreamFormatDecode<T> for JsonNewLineStreamFormat
 where
     T: for<'de> Deserialize<'de>,
 {
-    type Frame = Result<T, StreamError>;
-    type Framer = JsonNewLineCodec<T>;
-    type Parser = IdentityParser;
+    type Frame = Bytes;
+    type Framer = JsonNewLineCodec;
+    type Parser = JsonParser;
 
     fn framer(&self, options: &DecodeOptions) -> Self::Framer {
         JsonNewLineCodec::new_with_max_length(options.max_obj_len)
     }
 
     fn parser(&self) -> Self::Parser {
-        IdentityParser
+        JsonParser
     }
 }
