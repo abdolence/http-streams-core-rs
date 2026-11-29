@@ -5,60 +5,112 @@ use bytes::Bytes;
 use futures::StreamExt;
 use http_streams_core::format::{DecodeOptions, StreamFormatDecode, StreamFormatEncode};
 use http_streams_core::{
-    decode_stream, encode_stream, ArrowRecordBatchIpcStreamFormat, StreamError,
+    decode_stream, encode_stream, ArrowRecordBatchIpcStreamFormat, StreamError, StreamErrorKind,
 };
 use std::sync::Arc;
 
-/// The per-object limit counts a record's own bytes, not the buffer it arrived in.
-///
-/// The codec adds each `decode` call's input length to a running total, which is only correct
-/// because `arrow`'s `StreamDecoder` drains the buffer every call. Were it to leave bytes
-/// behind, the total would grow quadratically and trip far below the configured limit: this
-/// body is 63 chunks, so a quadratic sum would be roughly 15 MB against a 600 KB limit.
-#[tokio::test]
-async fn a_large_batch_does_not_trip_a_far_larger_limit() {
+fn format() -> ArrowRecordBatchIpcStreamFormat {
     let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)]));
-    // ~120 KiB of payload: well under a 1 MiB per-object limit.
-    let values: Vec<i32> = (0..125_000).collect();
-    let col: ArrayRef = Arc::new(Int32Array::from(values));
-    let batch = RecordBatch::try_new(schema.clone(), vec![col]).unwrap();
+    ArrowRecordBatchIpcStreamFormat::new(schema)
+}
 
-    let format = ArrowRecordBatchIpcStreamFormat::new(schema);
-    let src = futures::stream::iter(vec![Ok::<_, StreamError>(batch.clone())]);
-    let mut enc = Vec::new();
-    let mut s = Box::pin(encode_stream(
-        src,
+/// `count` batches of `rows` rows each.
+fn batches(count: usize, rows: i32) -> Vec<RecordBatch> {
+    let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)]));
+    (0..count)
+        .map(|_| {
+            let column: ArrayRef = Arc::new(Int32Array::from((0..rows).collect::<Vec<_>>()));
+            RecordBatch::try_new(schema.clone(), vec![column]).unwrap()
+        })
+        .collect()
+}
+
+async fn encode(batches: Vec<RecordBatch>) -> Vec<u8> {
+    let format = format();
+    let source = futures::stream::iter(batches.into_iter().map(Ok::<_, StreamError>));
+    let mut encoded = Vec::new();
+    let mut stream = Box::pin(encode_stream(
+        source,
         StreamFormatEncode::<RecordBatch>::encoder(&format),
     ));
-    while let Some(c) = s.next().await {
-        enc.extend_from_slice(&c.unwrap());
+    while let Some(chunk) = stream.next().await {
+        encoded.extend_from_slice(&chunk.unwrap());
     }
+    encoded
+}
 
-    // 8 KiB chunks, exactly what a real HTTP body delivers.
-    let chunks: Vec<Result<Bytes, std::io::Error>> = enc
-        .chunks(8 * 1024)
-        .map(|c| Ok(Bytes::copy_from_slice(c)))
+async fn decode(
+    body: &[u8],
+    chunk_size: usize,
+    max_obj_len: usize,
+) -> Vec<Result<RecordBatch, StreamError>> {
+    let format = format();
+    let chunks: Vec<Result<Bytes, std::io::Error>> = body
+        .chunks(chunk_size)
+        .map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
         .collect();
-
-    let o = DecodeOptions::new().max_obj_len(600 * 1024);
-    let got: Vec<Result<RecordBatch, StreamError>> = Box::pin(decode_stream(
+    let options = DecodeOptions::new().max_obj_len(max_obj_len);
+    Box::pin(decode_stream(
         futures::stream::iter(chunks),
-        StreamFormatDecode::<RecordBatch>::framer(&format, &o),
+        StreamFormatDecode::<RecordBatch>::framer(&format, &options),
         StreamFormatDecode::<RecordBatch>::parser(&format),
-        &o,
+        &options,
     ))
     .collect()
-    .await;
+    .await
+}
 
-    for r in &got {
-        if let Err(e) = r {
-            println!("ERROR: {e}");
-        }
-    }
-    let ok: Vec<_> = got.into_iter().filter_map(|r| r.ok()).collect();
-    assert_eq!(
-        ok.len(),
-        1,
-        "the batch must decode: linear accounting stays under the limit, quadratic would not"
+/// The limit counts a batch's own bytes, not the buffer it arrived in: this body is 63 chunks,
+/// so counting each call's whole buffer would sum to roughly 15 MB against a 600 KB limit.
+#[tokio::test]
+async fn a_large_batch_does_not_trip_a_far_larger_limit() {
+    let body = encode(batches(1, 125_000)).await;
+
+    let results = decode(&body, 8 * 1024, 600 * 1024).await;
+
+    assert_eq!(results.len(), 1);
+    assert!(results[0].is_ok());
+}
+
+/// Every batch is within the limit though the body as a whole is far over it: the count
+/// restarts with each batch, in whatever sized pieces the body arrives.
+#[tokio::test]
+async fn batches_under_the_limit_are_not_counted_together() {
+    let body = encode(batches(8, 10)).await;
+    let max_obj_len = 600;
+    assert!(
+        body.len() > 2 * max_obj_len,
+        "the body is {} bytes",
+        body.len()
     );
+
+    for chunk_size in [1, 7, 64, 1024, body.len()] {
+        let results = decode(&body, chunk_size, max_obj_len).await;
+
+        assert_eq!(results.len(), 8, "chunk size {chunk_size}");
+        assert!(results.iter().all(Result::is_ok), "chunk size {chunk_size}");
+    }
+}
+
+/// A batch over the limit is rejected however the body is cut, including when it arrives in
+/// one piece and the call that completes the batch is the only one that sees its bytes.
+#[tokio::test]
+async fn a_batch_over_the_limit_is_rejected_at_every_chunk_size() {
+    let body = encode(batches(1, 1000)).await;
+    let max_obj_len = 64;
+
+    for chunk_size in [1, 7, 64, 1024, body.len()] {
+        let results = decode(&body, chunk_size, max_obj_len).await;
+
+        let last = results.last().expect("the stream ends with an error");
+        assert_eq!(
+            last.as_ref().unwrap_err().kind(),
+            StreamErrorKind::MaxLenReachedError,
+            "chunk size {chunk_size}"
+        );
+        assert!(
+            results.iter().all(Result::is_err),
+            "no batch decodes at chunk size {chunk_size}"
+        );
+    }
 }

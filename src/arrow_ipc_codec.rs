@@ -9,6 +9,9 @@ use bytes::{Buf, BytesMut};
 ///
 /// The schema is read from the stream, so nothing needs to be configured to decode one.
 ///
+/// The length limit applies to a batch together with the schema and dictionary messages read
+/// since the previous batch, which the decoder consumes without yielding anything.
+///
 /// Every error ends the stream: the decoder carries dictionary state across the whole stream,
 /// so a message it could not read leaves it unable to interpret the ones after it.
 ///
@@ -55,19 +58,19 @@ impl tokio_util::codec::Decoder for ArrowIpcCodec {
             )
         })?;
 
-        if maybe_record.is_none() {
-            self.current_obj_len += obj_bytes_len;
-        } else {
+        let consumed = obj_bytes_len - buffer.len();
+        self.current_obj_len += consumed;
+        if self.current_obj_len > self.max_length {
+            return Err(StreamError::max_len_reached(format!(
+                "a record batch is longer than {} bytes",
+                self.max_length
+            )));
+        }
+        if maybe_record.is_some() {
             self.current_obj_len = 0;
         }
 
-        if self.current_obj_len > self.max_length {
-            return Err(StreamError::max_len_reached(
-                "Object length exceeds the maximum length",
-            ));
-        }
-
-        buf.advance(obj_bytes_len - buffer.len());
+        buf.advance(consumed);
         Ok(maybe_record)
     }
 
