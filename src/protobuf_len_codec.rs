@@ -56,18 +56,22 @@ impl tokio_util::codec::Decoder for ProtobufLenPrefixCodec {
                 match read_varint(buf)? {
                     // Made progress: go round again, the body may already be buffered.
                     Some(len) => {
-                        self.expected_len = Some(usize::try_from(len).map_err(|_| {
-                            StreamError::max_len_reached("Max object length reached")
-                        })?);
+                        // A length too large for `usize` is over any limit.
+                        let within_limit = usize::try_from(len)
+                            .ok()
+                            .filter(|len| *len <= self.max_length)
+                            .ok_or_else(|| {
+                                StreamError::max_len_reached(format!(
+                                    "a message of {len} bytes is longer than {} bytes",
+                                    self.max_length
+                                ))
+                            })?;
+                        self.expected_len = Some(within_limit);
                         continue;
                     }
                     None => return Ok(None),
                 }
             };
-
-            if expected_len > self.max_length {
-                return Err(StreamError::max_len_reached("Max object length reached"));
-            }
 
             if buf.len() < expected_len {
                 return Ok(None);
@@ -96,8 +100,8 @@ impl tokio_util::codec::Decoder for ProtobufLenPrefixCodec {
 fn read_varint(buf: &mut BytesMut) -> Result<Option<u64>, StreamError> {
     // `decode_varint` fails on a varint cut short, so it only runs once the varint is
     // complete: a terminating byte has arrived, or ten bytes are present and no valid varint is
-    // longer. The terminator can sit anywhere in the buffer, which may already hold the bytes
-    // of the next frame.
+    // longer. The first byte below 0x80 terminates it wherever it sits in the buffer; what
+    // follows is this frame's message, possibly followed by more frames.
     let is_complete = buf.len() >= MAX_VARINT_LEN || buf.iter().any(|byte| *byte < 0x80);
     if !is_complete {
         return Ok(None);
