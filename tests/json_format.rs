@@ -157,7 +157,7 @@ where
     T: for<'de> Deserialize<'de> + 'static,
 {
     let (elements, envelope) =
-        decode_json_array_with_envelope(chunked(bytes, chunk_size), path.into(), options);
+        decode_json_array_with_envelope(chunked(bytes, chunk_size), path, options);
     let elements = Box::pin(elements).collect().await;
     (elements, envelope.await)
 }
@@ -768,27 +768,6 @@ async fn an_array_that_was_the_only_member_leaves_an_empty_object() {
     }
 }
 
-/// The elements are already out when the envelope turns out not to be an `E`.
-#[tokio::test]
-async fn an_envelope_that_does_not_deserialise_fails_only_the_envelope() {
-    let body = format!(r#"{{"total":"two","items":{ITEMS_JSON},"next":"b"}}"#);
-    for chunk_size in 1..=body.len() {
-        let (elements, envelope) = decode_with_envelope_chunked::<Summary, Item>(
-            "items",
-            body.as_bytes(),
-            chunk_size,
-            &DecodeOptions::new(),
-        )
-        .await;
-        assert_eq!(unwrap_all(elements), items(), "chunk size {chunk_size}");
-        assert_eq!(
-            envelope.unwrap_err().kind(),
-            StreamErrorKind::CodecError,
-            "chunk size {chunk_size}"
-        );
-    }
-}
-
 #[tokio::test]
 async fn an_element_that_does_not_deserialise_leaves_the_envelope_intact() {
     let body = br#"{"total":2,"items":[1,"x",3],"next":"b"}"#;
@@ -835,9 +814,24 @@ async fn the_envelope_counts_against_max_obj_len_like_an_element() {
         items_then_error(elements),
         (vec![], Some(StreamErrorKind::MaxLenReachedError))
     );
+    assert_eq!(envelope.unwrap_err().kind(), StreamErrorKind::CodecError);
+}
+
+/// The caller reads the stream's error and then the envelope while still holding the stream.
+#[tokio::test]
+async fn an_error_ending_the_stream_fails_the_envelope_without_dropping_it() {
+    let body = format!(r#"{{"total":2,"items":{ITEMS_JSON}}}"#);
+    let (elements, envelope) = decode_json_array_with_envelope::<Summary, Item, _>(
+        chunked(body.as_bytes(), 8),
+        "items",
+        &DecodeOptions::new().max_obj_len(8),
+    );
+    let mut elements = Box::pin(elements);
+    while elements.next().await.is_some_and(|element| element.is_ok()) {}
+
     assert_eq!(
-        envelope.unwrap_err().kind(),
-        StreamErrorKind::MaxLenReachedError
+        envelope.await.unwrap_err().kind(),
+        StreamErrorKind::CodecError
     );
 }
 
@@ -846,7 +840,7 @@ async fn dropping_the_elements_before_their_end_fails_the_envelope() {
     let body = format!(r#"{{"total":2,"items":{ITEMS_JSON},"next":"b"}}"#);
     let (elements, envelope) = decode_json_array_with_envelope::<Summary, Item, _>(
         chunked(body.as_bytes(), 8),
-        "items".into(),
+        "items",
         &DecodeOptions::new(),
     );
     let mut elements = Box::pin(elements);

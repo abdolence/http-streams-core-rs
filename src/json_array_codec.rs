@@ -59,6 +59,13 @@ impl<T> JsonArrayCodec<T> {
             _ph: PhantomData,
         }
     }
+
+    fn keeping_envelope(path: JsonPath, max_length: usize) -> Self {
+        Self {
+            cursor: JsonCursor::keeping_envelope(path, max_length),
+            _ph: PhantomData,
+        }
+    }
 }
 
 impl<T> tokio_util::codec::Decoder for JsonArrayCodec<T>
@@ -99,8 +106,8 @@ where
 /// The future resolves once the stream has returned `None`, so await it after reading the
 /// elements: awaited first, by the task that holds the stream, it never resolves. It fails:
 ///
-/// - with a copy of the error that ended the stream: the same kind, message and source text;
-/// - when the stream is dropped before its end;
+/// - with one [`CodecError`](crate::StreamErrorKind::CodecError) when the stream ended with an
+///   error or was dropped before its end; the stream's own error carries the cause;
 /// - when the envelope does not deserialise as `E`, which leaves the stream untouched.
 ///
 /// [`JsonArrayStreamFormat::at_path`]: crate::JsonArrayStreamFormat::at_path
@@ -120,7 +127,7 @@ where
 /// # async fn main() -> Result<(), http_streams_core::StreamError> {
 /// let body = stream::iter([Ok(Bytes::from_static(br#"{"total":2,"items":[1,2]}"#))]);
 /// let (items, page) =
-///     decode_json_array_with_envelope::<Page, u32, _>(body, "items".into(), &DecodeOptions::new());
+///     decode_json_array_with_envelope::<Page, u32, _>(body, "items", &DecodeOptions::new());
 ///
 /// let items: Vec<u32> = items.try_collect().await?;
 /// assert_eq!(items, [1, 2]);
@@ -130,7 +137,7 @@ where
 /// ```
 pub fn decode_json_array_with_envelope<'b, E, T, S>(
     body: S,
-    path: JsonPath,
+    path: impl Into<JsonPath>,
     options: &DecodeOptions,
 ) -> (
     impl Stream<Item = Result<T, StreamError>> + Send + 'b,
@@ -141,10 +148,7 @@ where
     T: for<'de> Deserialize<'de> + 'b,
     S: Stream<Item = Result<Bytes, std::io::Error>> + Send + 'b,
 {
-    let codec = JsonArrayCodec {
-        cursor: JsonCursor::keeping_envelope(path, options.max_obj_len),
-        _ph: PhantomData,
-    };
+    let codec = JsonArrayCodec::keeping_envelope(path.into(), options.max_obj_len);
     let (sender, receiver) = oneshot::channel();
     let elements = EnvelopedElements {
         frames: FramedRead::with_capacity(
@@ -155,33 +159,21 @@ where
         envelope: Some(sender),
     };
     let envelope = async move {
-        let envelope = match receiver.await {
-            Ok(envelope) => envelope?,
-            Err(oneshot::Canceled) => {
-                return Err(StreamError::codec_message(
-                    "the array's elements were dropped before the end of the body",
-                ))
-            }
-        };
+        let envelope = receiver.await.map_err(|oneshot::Canceled| {
+            StreamError::codec_message("the array's elements ended before the end of the body")
+        })?;
         serde_json::from_slice(&envelope).map_err(StreamError::codec)
     };
     (elements, envelope)
 }
 
-/// The array's elements, which hand the envelope on once the body has been read to its end, or
-/// the error that ended it.
+/// The array's elements, which hand the envelope on once the body has been read to its end.
+///
+/// The sender is dropped when the elements fail, so the envelope future resolves while the
+/// caller still holds the stream.
 struct EnvelopedElements<S, T> {
     frames: FramedRead<StreamReader<Pin<Box<S>>, Bytes>, JsonArrayCodec<T>>,
-    envelope: Option<oneshot::Sender<Result<Vec<u8>, StreamError>>>,
-}
-
-impl<S, T> EnvelopedElements<S, T> {
-    fn hand_on(&mut self, envelope: Result<Vec<u8>, StreamError>) {
-        if let Some(sender) = self.envelope.take() {
-            // Fails only when the caller has dropped the envelope future, and so does not want it.
-            let _ = sender.send(envelope);
-        }
-    }
+    envelope: Option<oneshot::Sender<Vec<u8>>>,
 }
 
 impl<S, T> Stream for EnvelopedElements<S, T>
@@ -196,12 +188,16 @@ where
         Poll::Ready(match frame {
             Some(Ok(element)) => Some(element),
             Some(Err(err)) => {
-                self.hand_on(Err(err.duplicate()));
+                self.envelope = None;
                 Some(Err(err))
             }
             None => {
                 if let Some(envelope) = self.frames.decoder_mut().cursor.take_envelope() {
-                    self.hand_on(Ok(envelope));
+                    if let Some(sender) = self.envelope.take() {
+                        // Fails only when the caller has dropped the envelope future, and so
+                        // does not want it.
+                        let _ = sender.send(envelope);
+                    }
                 }
                 None
             }

@@ -88,8 +88,11 @@ enum Phase {
     AfterTarget,
 }
 
-/// Where the decoder is in the body: the tokeniser's state, the place on the path, how much of
-/// the buffer it has stepped through, and the envelope when it keeps one.
+/// Splits the elements of a JSON array off the front of a growing buffer, checking the rest of
+/// the document as it passes.
+///
+/// The cursor owns everything it needs between calls, so a caller feeds it whatever bytes have
+/// arrived, however they are chunked, and gets the same elements and the same errors.
 #[derive(Debug, Clone)]
 pub struct JsonCursor {
     tokenizer: Tokenizer,

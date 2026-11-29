@@ -89,7 +89,8 @@ impl JsonArrayStreamFormat {
     /// the way to `path` that is not an object, `null` included, fails the body before any
     /// byte is written.
     ///
-    /// Decoding reads the array at the same `path` and skips the envelope's own fields.
+    /// Decoding reads the array at the same `path` and skips the envelope's own fields;
+    /// [`decode_json_array_with_envelope`](crate::decode_json_array_with_envelope) returns them.
     pub fn with_envelope<E>(envelope: E, path: impl Into<JsonPath>) -> JsonArrayStreamFormat<E>
     where
         E: Serialize,
