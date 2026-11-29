@@ -7,7 +7,8 @@
 Library provides framework-neutral building blocks for streaming HTTP bodies as sequences of
 items:
 - JSON array stream format
-- JSON lines stream format
+- JSON array at a path of object keys inside the body, with the envelope around it decoded
+- JSON Lines stream format
 - CSV stream
 - Protobuf len-prefixed stream format
 - Arrow IPC stream format
@@ -41,7 +42,7 @@ bindings over it, and a body encoded by one is now decoded by the same code in t
 Cargo.toml:
 ```toml
 [dependencies]
-http-streams-core = { version = "0.1", features=["json", "csv", "protobuf", "arrow", "text"] }
+http-streams-core = { version = "0.4", features=["json", "csv", "protobuf", "arrow", "text"] }
 ```
 
 Example code:
@@ -82,7 +83,7 @@ Every format can encode and decode.
 | Format                     | Encode | Decode | Content-Type                          |
 |----------------------------|--------|--------|---------------------------------------|
 | JSON array                 | yes    | yes    | `application/json`                    |
-| JSON lines                 | yes    | yes    | `application/jsonstream`              |
+| JSON Lines                 | yes    | yes    | `application/jsonstream`              |
 | CSV                        | yes    | yes    | `text/csv`                            |
 | Protobuf (len-prefixed)    | yes    | yes    | `application/x-protobuf-stream`       |
 | Apache Arrow IPC           | yes    | yes    | `application/vnd.apache.arrow.stream` |
@@ -99,7 +100,7 @@ The `default` features do not include any formats, so enable the ones you need.
 
 ## Framing and parsing
 
-Decoding is split in two, and the split is load-bearing rather than cosmetic.
+Decoding is split in two: framing and parsing.
 
 A *framer* finds record boundaries. Its errors are terminal: a framer that has lost track of
 where records begin cannot resynchronise, and `FramedRead` ends the stream.
@@ -107,7 +108,7 @@ where records begin cannot resynchronise, and `FramedRead` ends the stream.
 A *parser* turns one framed record into an item. Its errors are not terminal, and the stream
 continues with the next record.
 
-So a JSON lines body with one unparseable line reports that line and carries on, and so does a
+So a JSON Lines body with one unparseable line reports that line and carries on, and so does a
 JSON array with one element that is valid JSON but not the expected type. A JSON array with a
 syntax error stops, because the framer can no longer tell where the next element starts.
 
