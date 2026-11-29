@@ -8,8 +8,8 @@
 
 use crate::envelope::JsonPath;
 use crate::error::StreamError;
-use crate::json_path_cursor::{JsonPathCursor, PathEvent};
-use bytes::{Buf, BytesMut};
+use crate::json_cursor::JsonCursor;
+use bytes::BytesMut;
 use serde::Deserialize;
 use std::marker::PhantomData;
 
@@ -30,12 +30,7 @@ use std::marker::PhantomData;
 /// codec can no longer tell where the next element starts.
 #[derive(Clone, Debug)]
 pub struct JsonArrayCodec<T> {
-    max_length: usize,
-    cursor: JsonPathCursor,
-    /// Bytes at the front of the buffer the cursor has stepped through.
-    scanned: usize,
-    /// Whether the buffer starts with an element that has not ended yet.
-    in_element: bool,
+    cursor: JsonCursor,
     /// `fn() -> T` rather than `T`: a bare `PhantomData<T>` would make this codec `!Send`
     /// whenever `T` is, and the crates built on this one promise `Send` streams for item
     /// types that carry no such bound. The item type is produced, never held, so this is also
@@ -52,22 +47,9 @@ impl<T> JsonArrayCodec<T> {
 
     pub(crate) fn new(path: Option<JsonPath>, max_length: usize) -> Self {
         Self {
-            max_length,
-            cursor: JsonPathCursor::new(path),
-            scanned: 0,
-            in_element: false,
+            cursor: JsonCursor::new(path, max_length),
             _ph: PhantomData,
         }
-    }
-
-    fn check_length(&self, element_len: usize) -> Result<(), StreamError> {
-        if element_len > self.max_length {
-            return Err(StreamError::max_len_reached(format!(
-                "an array element is longer than {} bytes",
-                self.max_length
-            )));
-        }
-        Ok(())
     }
 }
 
@@ -81,43 +63,14 @@ where
     type Error = StreamError;
 
     fn decode(&mut self, buf: &mut BytesMut) -> Result<Option<Self::Item>, StreamError> {
-        while let Some(event) = self.cursor.next_event(buf, &mut self.scanned)? {
-            match event {
-                PathEvent::ElementStart => {
-                    buf.advance(self.scanned - 1);
-                    self.scanned = 1;
-                    self.in_element = true;
-                }
-                PathEvent::ElementEnd => {
-                    let element = buf.split_to(self.scanned);
-                    self.scanned = 0;
-                    self.in_element = false;
-                    self.check_length(element.len())?;
-                    return Ok(Some(
-                        serde_json::from_slice(&element).map_err(StreamError::codec),
-                    ));
-                }
-                PathEvent::TargetStart { is_array: false } => {
-                    return Err(self.cursor.not_an_array_error())
-                }
-                PathEvent::KeyMissing { .. } => return Err(self.cursor.key_missing_error()),
-                PathEvent::TargetStart { is_array: true } | PathEvent::TargetEnd => {}
-            }
-        }
-
-        if self.in_element {
-            self.check_length(self.scanned)?;
-        } else {
-            buf.advance(self.scanned);
-            self.scanned = 0;
-        }
-        Ok(None)
+        let element = self.cursor.next_element(buf)?;
+        Ok(element.map(|element| serde_json::from_slice(&element).map_err(StreamError::codec)))
     }
 
     fn decode_eof(&mut self, buf: &mut BytesMut) -> Result<Option<Self::Item>, StreamError> {
         let item = self.decode(buf)?;
-        if item.is_none() && !self.cursor.is_complete() {
-            return Err(self.cursor.unfinished_error());
+        if item.is_none() {
+            self.cursor.finish()?;
         }
         Ok(item)
     }

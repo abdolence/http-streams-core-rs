@@ -7,8 +7,8 @@ use crate::format::{
     StreamFormatEncode,
 };
 use crate::json_array_codec::JsonArrayCodec;
+use crate::json_cursor::ArraySlot;
 use crate::json_nl_codec::JsonNewLineCodec;
-use crate::json_path_cursor::{JsonPathCursor, PathEvent};
 use bytes::{BufMut, BytesMut};
 use mime::Mime;
 use serde::{Deserialize, Serialize};
@@ -170,41 +170,34 @@ impl ArrayFraming {
     }
 
     fn spliced(document: &[u8], path: &JsonPath) -> Result<Self, StreamError> {
-        let mut cursor = JsonPathCursor::new(Some(path.clone()));
-        let mut pos = 0;
-        let mut target_start = 0;
-        while let Some(event) = cursor.next_event(document, &mut pos)? {
-            match event {
-                PathEvent::TargetStart { .. } => target_start = pos - 1,
-                PathEvent::TargetEnd => {
-                    return Ok(Self {
-                        prologue: [&document[..target_start], JSON_ARRAY_BEGIN].concat(),
-                        epilogue: [JSON_ARRAY_END, &document[pos..]].concat(),
-                    })
+        match ArraySlot::find(document, path)? {
+            ArraySlot::Value(value) => Ok(Self {
+                prologue: [&document[..value.start], JSON_ARRAY_BEGIN].concat(),
+                epilogue: [JSON_ARRAY_END, &document[value.end..]].concat(),
+            }),
+            ArraySlot::Missing {
+                level,
+                object_end,
+                has_members,
+            } => {
+                let mut prologue = document[..object_end].to_vec();
+                let mut epilogue = JSON_ARRAY_END.to_vec();
+                if has_members {
+                    prologue.extend_from_slice(JSON_SEP);
                 }
-                PathEvent::KeyMissing { level, has_members } => {
-                    let object_end = pos - 1;
-                    let mut prologue = document[..object_end].to_vec();
-                    let mut epilogue = JSON_ARRAY_END.to_vec();
-                    if has_members {
-                        prologue.extend_from_slice(JSON_SEP);
+                for (index, key) in path.segments()[level..].iter().enumerate() {
+                    if index > 0 {
+                        prologue.push(b'{');
+                        epilogue.push(b'}');
                     }
-                    for (index, key) in path.segments()[level..].iter().enumerate() {
-                        if index > 0 {
-                            prologue.push(b'{');
-                            epilogue.push(b'}');
-                        }
-                        serde_json::to_writer(&mut prologue, key).map_err(StreamError::codec)?;
-                        prologue.push(b':');
-                    }
-                    prologue.extend_from_slice(JSON_ARRAY_BEGIN);
-                    epilogue.extend_from_slice(&document[object_end..]);
-                    return Ok(Self { prologue, epilogue });
+                    serde_json::to_writer(&mut prologue, key).map_err(StreamError::codec)?;
+                    prologue.push(b':');
                 }
-                PathEvent::ElementStart | PathEvent::ElementEnd => {}
+                prologue.extend_from_slice(JSON_ARRAY_BEGIN);
+                epilogue.extend_from_slice(&document[object_end..]);
+                Ok(Self { prologue, epilogue })
             }
         }
-        Err(cursor.unfinished_error())
     }
 }
 

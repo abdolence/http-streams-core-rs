@@ -100,9 +100,9 @@ cfg_json! {
     pub use envelope::{EmptyJsonPathError, JsonPath};
     pub mod envelope;
     mod json_array_codec;
+    mod json_cursor;
     mod json_formats;
     mod json_nl_codec;
-    mod json_path_cursor;
 }
 
 pub use buffer::{buffer_bytes, buffer_ready_items};
