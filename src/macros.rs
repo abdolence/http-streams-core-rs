@@ -1,5 +1,5 @@
-//! Feature-gate macros, mirroring the ones in the two dependent crates so that the `docsrs`
-//! badges and the `#[cfg]` shape stay recognisable across all three.
+//! Feature-gate macros: each puts the `#[cfg]` and the `docsrs` feature badge on every item it
+//! wraps.
 
 macro_rules! cfg_json {
     ($($item:item)*) => {

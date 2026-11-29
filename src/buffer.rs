@@ -5,8 +5,8 @@
 //! both directions: a client uploading a stream has exactly the same problem as a server
 //! returning one.
 //!
-//! Core yields [`Bytes`]; wrapping them in whatever frame type the HTTP layer wants is the
-//! binding crate's job.
+//! The buffered chunks are [`Bytes`]; wrapping them in the frame type of the HTTP layer in use
+//! is up to the caller.
 
 use bytes::{Bytes, BytesMut};
 use futures::stream::{Stream, StreamExt};

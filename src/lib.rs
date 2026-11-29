@@ -15,14 +15,6 @@
 //! Both re-export the types they expose, so downstream code names them through those crates
 //! rather than here.
 //!
-//! # Why this crate exists
-//!
-//! It was extracted from those two, which had grown up as a pair: one encoding response bodies
-//! on the server, the other decoding them on the client. Adding streaming *request* bodies
-//! meant each needed what the other already had, and the two had by then also grown
-//! near-identical progress and error handling independently. The shared parts moved here so a
-//! body encoded by one is decoded by the same code in the other.
-//!
 //! # Features
 //!
 //! **Note:** the `default` features do not include any formats.

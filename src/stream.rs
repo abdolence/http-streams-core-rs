@@ -1,7 +1,7 @@
 //! Driving an [`ItemEncoder`] or a [`Decoder`] over a stream.
 //!
 //! These two functions are the API boundary that keeps `tokio-util` an implementation detail:
-//! a dependent crate hands in a byte stream and gets items back (or vice versa) without ever
+//! a caller hands in a byte stream and gets items back (or vice versa) without ever
 //! naming `FramedRead`, `StreamReader` or [`Decoder`].
 //!
 //! [`Decoder`]: tokio_util::codec::Decoder
@@ -124,8 +124,8 @@ where
 
 /// Decode a stream of body chunks into a stream of items.
 ///
-/// The byte stream's error type is [`std::io::Error`] because that is what both hyper and
-/// reqwest body streams already produce, and what [`StreamReader`] requires.
+/// The byte stream's error type is [`std::io::Error`], which is what [`StreamReader`] requires
+/// and what HTTP body streams commonly produce.
 ///
 /// Framing errors and per-record deserialisation errors are flattened into one stream here,
 /// but the difference stays observable: after a framing error the stream ends, after a

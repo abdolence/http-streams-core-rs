@@ -1,9 +1,8 @@
 //! The symmetric format abstraction: one trait for identity, one per direction.
 //!
 //! Deliberately **item-level** rather than stream-level. A stream-level trait would have to
-//! name a concrete stream error type in its signature, which is exactly what ties
-//! `axum_streams::StreamingFormat` to `axum::Error` and makes it unmovable. Encoding an item
-//! into a buffer names nothing but [`StreamError`].
+//! name a concrete stream error type in its signature, which would tie every format to one HTTP
+//! library's error type. Encoding an item into a buffer names nothing but [`StreamError`].
 //!
 //! [`ItemEncoder::prologue`] and [`ItemEncoder::epilogue`] exist because framing is not purely
 //! per-item: a JSON array opens with `[` and closes with `]`, and Arrow IPC ends with an
@@ -135,8 +134,8 @@ pub trait StreamFormatDecode<T>: StreamFormat {
 
 /// A format that can be constructed without configuration.
 ///
-/// Needed by server-side extractors, which are built by the framework rather than by the user
-/// and so have nowhere to receive constructor arguments. A method rather than a `Default`
+/// For callers that are built by a framework rather than by the user, such as a server-side
+/// extractor, and so have nowhere to receive constructor arguments. A method rather than a `Default`
 /// supertrait on [`StreamFormat`], so that a format which genuinely cannot be defaulted is not
 /// locked out of the rest of the abstraction.
 pub trait DefaultFormat: Sized {
@@ -154,7 +153,7 @@ pub struct DecodeOptions {
     pub buf_capacity: usize,
 }
 
-/// 8 KiB, matching the existing `reqwest-streams` default.
+/// The default initial capacity of the read buffer: 8 KiB.
 pub const DEFAULT_BUF_CAPACITY: usize = 8 * 1024;
 
 impl DecodeOptions {
