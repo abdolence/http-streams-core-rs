@@ -1,20 +1,41 @@
-//! Decoding a JSON array into its elements, incrementally.
+//! Decoding a JSON array into its elements, incrementally, whether the array is the whole body
+//! or sits at a path inside it.
 //!
 //! Elements of a JSON array are not self-delimiting: there is no marker that says "an element
-//! ends here" without tracking nesting, quoting and escaping. So this is a byte-level state
-//! machine rather than a delimiter search, and it handles objects, arrays, strings and bare
-//! primitives as elements.
+//! ends here" without tracking nesting, quoting and escaping. So the body goes through a
+//! tokeniser rather than a delimiter search, and only the bytes of the element in progress are
+//! kept.
 
-use crate::error::{StreamError, StreamErrorKind};
+use crate::envelope::JsonPath;
+use crate::error::StreamError;
+use crate::json_path_cursor::{JsonPathCursor, PathEvent};
 use bytes::{Buf, BytesMut};
 use serde::Deserialize;
 use std::marker::PhantomData;
 
 /// A [`Decoder`](tokio_util::codec::Decoder) that yields the elements of a JSON array.
+///
+/// The body must be one JSON document. Whitespace may surround it, but bytes before it, a
+/// trailing comma, anything after it, and a body that ends before the document does are all
+/// errors, reported once the elements before the fault have been yielded.
+///
+/// With a path, the array must be at that path and the document around it is checked as it
+/// arrives, then discarded rather than buffered, so `max_length` limits array elements only.
+/// Strings outside the elements are checked the way serde_json checks a string it ignores:
+/// escapes and control characters, but neither UTF-8 nor `\u` surrogate pairs. Nesting more
+/// than 128 levels below the array is an error.
+///
+/// An element that is valid JSON but does not deserialise as `T` is yielded as an error item,
+/// and decoding continues with the next element. A syntax error ends the stream, because the
+/// codec can no longer tell where the next element starts.
 #[derive(Clone, Debug)]
 pub struct JsonArrayCodec<T> {
     max_length: usize,
-    json_cursor: JsonCursor,
+    cursor: JsonPathCursor,
+    /// Bytes at the front of the buffer the cursor has stepped through.
+    scanned: usize,
+    /// Whether the buffer starts with an element that has not ended yet.
+    in_element: bool,
     /// `fn() -> T` rather than `T`: a bare `PhantomData<T>` would make this codec `!Send`
     /// whenever `T` is, and the crates built on this one promise `Send` streams for item
     /// types that carry no such bound. The item type is produced, never held, so this is also
@@ -22,232 +43,82 @@ pub struct JsonArrayCodec<T> {
     _ph: PhantomData<fn() -> T>,
 }
 
-#[derive(Clone, Debug)]
-struct JsonCursor {
-    current_offset: usize,
-    array_is_opened: bool,
-    delimiter_expected: bool,
-    quote_opened: bool,
-    escaped: bool,
-    opened_brackets: usize,
-    current_obj_pos: usize,
-    /// When `Some(pos)`, a primitive value (number/bool/null/string) is being accumulated from
-    /// `pos` in the buffer. A quoted string also uses this.
-    current_primitive_start: Option<usize>,
-}
-
 impl<T> JsonArrayCodec<T> {
-    /// A codec that rejects any single element longer than `max_length` bytes.
+    /// A codec for a body that is a bare array, rejecting any element longer than `max_length`
+    /// bytes.
     pub fn new_with_max_length(max_length: usize) -> Self {
-        let initial_cursor = JsonCursor {
-            current_offset: 0,
-            array_is_opened: false,
-            delimiter_expected: false,
-            quote_opened: false,
-            escaped: false,
-            opened_brackets: 0,
-            current_obj_pos: 0,
-            current_primitive_start: None,
-        };
+        Self::new(None, max_length)
+    }
 
-        JsonArrayCodec {
+    pub(crate) fn new(path: Option<JsonPath>, max_length: usize) -> Self {
+        Self {
             max_length,
-            json_cursor: initial_cursor,
+            cursor: JsonPathCursor::new(path),
+            scanned: 0,
+            in_element: false,
             _ph: PhantomData,
         }
     }
-}
 
-fn codec_error(err: serde_json::Error) -> StreamError {
-    StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None)
+    fn check_length(&self, element_len: usize) -> Result<(), StreamError> {
+        if element_len > self.max_length {
+            return Err(StreamError::max_len_reached(format!(
+                "an array element is longer than {} bytes",
+                self.max_length
+            )));
+        }
+        Ok(())
+    }
 }
 
 impl<T> tokio_util::codec::Decoder for JsonArrayCodec<T>
 where
     T: for<'de> Deserialize<'de>,
 {
-    /// Always `Ok(_)`: every failure this format can have is terminal, because the cursor
-    /// tracks nesting across records and cannot resynchronise after a bad one.
+    /// The inner `Err` is an element that does not deserialise as `T`, which the stream
+    /// survives. The decoder's own error is framing, which ends the stream.
     type Item = Result<T, StreamError>;
     type Error = StreamError;
 
     fn decode(&mut self, buf: &mut BytesMut) -> Result<Option<Self::Item>, StreamError> {
-        if buf.is_empty() {
-            return Ok(None);
-        }
-
-        for (position, current_ch) in buf[self.json_cursor.current_offset..buf.len()]
-            .iter()
-            .enumerate()
-        {
-            let abs_pos = self.json_cursor.current_offset + position;
-
-            if abs_pos >= self.max_length {
-                return Err(StreamError::new(
-                    StreamErrorKind::MaxLenReachedError,
-                    None,
-                    Some("Max object length reached".into()),
-                ));
-            }
-
-            match *current_ch {
-                b'[' if !self.json_cursor.quote_opened && self.json_cursor.opened_brackets == 0 => {
-                    if self.json_cursor.array_is_opened {
-                        // A nested array element, treated like an object open.
-                        self.json_cursor.current_obj_pos = abs_pos;
-                        self.json_cursor.opened_brackets += 1;
-                        self.json_cursor.current_primitive_start = None;
-                    } else {
-                        self.json_cursor.array_is_opened = true;
-                    }
+        while let Some(event) = self.cursor.next_event(buf, &mut self.scanned)? {
+            match event {
+                PathEvent::ElementStart => {
+                    buf.advance(self.scanned - 1);
+                    self.scanned = 1;
+                    self.in_element = true;
                 }
-                b'[' if !self.json_cursor.quote_opened && self.json_cursor.opened_brackets > 0 => {
-                    self.json_cursor.opened_brackets += 1;
-                    self.json_cursor.escaped = false;
-                }
-                b']' if !self.json_cursor.quote_opened && self.json_cursor.opened_brackets == 0 => {
-                    // End of the top-level array. Emit any pending primitive.
-                    if let Some(prim_start) = self.json_cursor.current_primitive_start.take() {
-                        let obj_slice = trim_ascii(&buf[prim_start..abs_pos]);
-                        if !obj_slice.is_empty() {
-                            let result = serde_json::from_slice(obj_slice).map_err(codec_error);
-                            buf.advance(abs_pos + 1);
-                            self.json_cursor.current_offset = 0;
-                            self.json_cursor.delimiter_expected = false;
-                            return result.map(|item| Some(Ok(item)));
-                        }
-                    }
-                }
-                b']' if !self.json_cursor.quote_opened && self.json_cursor.opened_brackets > 0 => {
-                    self.json_cursor.opened_brackets -= 1;
-                    self.json_cursor.escaped = false;
-                    if self.json_cursor.opened_brackets == 0 {
-                        // Closed a nested array/object element.
-                        self.json_cursor.delimiter_expected = true;
-                        let obj_slice = &buf[self.json_cursor.current_obj_pos..abs_pos + 1];
-                        let result = serde_json::from_slice(obj_slice).map_err(codec_error);
-                        self.json_cursor.current_obj_pos = 0;
-                        buf.advance(abs_pos + 1);
-                        self.json_cursor.current_offset = 0;
-                        return result.map(|item| Some(Ok(item)));
-                    }
-                }
-                b'"' if !self.json_cursor.escaped && self.json_cursor.opened_brackets == 0 => {
-                    if self.json_cursor.quote_opened {
-                        // Closing quote of a top-level string element.
-                        self.json_cursor.quote_opened = false;
-                        if let Some(prim_start) = self.json_cursor.current_primitive_start.take() {
-                            self.json_cursor.delimiter_expected = true;
-                            let obj_slice = &buf[prim_start..abs_pos + 1];
-                            let result = serde_json::from_slice(obj_slice).map_err(codec_error);
-                            buf.advance(abs_pos + 1);
-                            self.json_cursor.current_offset = 0;
-                            return result.map(|item| Some(Ok(item)));
-                        }
-                    } else {
-                        // Opening quote of a top-level string element.
-                        self.json_cursor.quote_opened = true;
-                        if self.json_cursor.current_primitive_start.is_none() {
-                            self.json_cursor.current_primitive_start = Some(abs_pos);
-                        }
-                    }
-                }
-                b'"' if !self.json_cursor.escaped => {
-                    // Inside a nested object/array.
-                    self.json_cursor.quote_opened = !self.json_cursor.quote_opened;
-                }
-                b'\\' if self.json_cursor.quote_opened => {
-                    self.json_cursor.escaped = !self.json_cursor.escaped;
-                }
-                b'{' if !self.json_cursor.quote_opened => {
-                    if self.json_cursor.opened_brackets == 0 {
-                        self.json_cursor.current_obj_pos = abs_pos;
-                        self.json_cursor.current_primitive_start = None;
-                    }
-                    self.json_cursor.opened_brackets += 1;
-                    self.json_cursor.escaped = false;
-                }
-                // Guarded like the `]` arm above. Without this, a stray `}` at the top level
-                // underflows the counter: a panic in debug, and in release a wrap to
-                // `usize::MAX` that silently corrupts framing for the rest of the stream.
-                b'}' if !self.json_cursor.quote_opened && self.json_cursor.opened_brackets == 0 => {
-                    return Err(StreamError::new(
-                        StreamErrorKind::CodecError,
-                        None,
-                        Some("Unexpected `}` outside any object".into()),
+                PathEvent::ElementEnd => {
+                    let element = buf.split_to(self.scanned);
+                    self.scanned = 0;
+                    self.in_element = false;
+                    self.check_length(element.len())?;
+                    return Ok(Some(
+                        serde_json::from_slice(&element).map_err(StreamError::codec),
                     ));
                 }
-                b'}' if !self.json_cursor.quote_opened => {
-                    self.json_cursor.opened_brackets -= 1;
-                    self.json_cursor.escaped = false;
-                    if self.json_cursor.opened_brackets == 0 {
-                        self.json_cursor.delimiter_expected = true;
-                        let obj_slice = &buf[self.json_cursor.current_obj_pos..abs_pos + 1];
-                        let result = serde_json::from_slice(obj_slice).map_err(codec_error);
-                        self.json_cursor.current_obj_pos = 0;
-                        buf.advance(abs_pos + 1);
-                        self.json_cursor.current_offset = 0;
-                        return result.map(|item| Some(Ok(item)));
-                    }
+                PathEvent::TargetStart { is_array: false } => {
+                    return Err(self.cursor.not_an_array_error())
                 }
-                b',' if !self.json_cursor.quote_opened && self.json_cursor.opened_brackets == 0 => {
-                    if let Some(prim_start) = self.json_cursor.current_primitive_start.take() {
-                        let obj_slice = trim_ascii(&buf[prim_start..abs_pos]);
-                        if !obj_slice.is_empty() {
-                            let result = serde_json::from_slice(obj_slice).map_err(codec_error);
-                            buf.advance(abs_pos + 1);
-                            self.json_cursor.current_offset = 0;
-                            self.json_cursor.delimiter_expected = false;
-                            return result.map(|item| Some(Ok(item)));
-                        }
-                    } else if !self.json_cursor.delimiter_expected {
-                        return Err(StreamError::new(
-                            StreamErrorKind::CodecError,
-                            None,
-                            Some("Unexpected delimiter found".into()),
-                        ));
-                    }
-                    self.json_cursor.delimiter_expected = false;
-                }
-                _ if !self.json_cursor.quote_opened
-                    && self.json_cursor.opened_brackets == 0
-                    && self.json_cursor.array_is_opened
-                    && !current_ch.is_ascii_whitespace() =>
-                {
-                    // Non-whitespace at top level inside the array: the start of a primitive.
-                    if self.json_cursor.current_primitive_start.is_none() {
-                        self.json_cursor.current_primitive_start = Some(abs_pos);
-                    }
-                    self.json_cursor.escaped = false;
-                }
-                _ => {
-                    self.json_cursor.escaped = false;
-                }
+                PathEvent::KeyMissing { .. } => return Err(self.cursor.key_missing_error()),
+                PathEvent::TargetStart { is_array: true } | PathEvent::TargetEnd => {}
             }
         }
-        self.json_cursor.current_offset = buf.len();
 
+        if self.in_element {
+            self.check_length(self.scanned)?;
+        } else {
+            buf.advance(self.scanned);
+            self.scanned = 0;
+        }
         Ok(None)
     }
 
     fn decode_eof(&mut self, buf: &mut BytesMut) -> Result<Option<Self::Item>, StreamError> {
-        self.decode(buf)
-    }
-}
-
-fn trim_ascii(bytes: &[u8]) -> &[u8] {
-    let start = bytes
-        .iter()
-        .position(|b| !b.is_ascii_whitespace())
-        .unwrap_or(bytes.len());
-    let end = bytes
-        .iter()
-        .rposition(|b| !b.is_ascii_whitespace())
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    if start >= end {
-        &[]
-    } else {
-        &bytes[start..end]
+        let item = self.decode(buf)?;
+        if item.is_none() && !self.cursor.is_complete() {
+            return Err(self.cursor.unfinished_error());
+        }
+        Ok(item)
     }
 }

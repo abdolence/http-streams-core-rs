@@ -11,7 +11,7 @@ items:
 - CSV stream
 - Protobuf len-prefixed stream format
 - Arrow IPC stream format
-- Raw text stream format
+- Bytes and text stream formats, optionally delimited
 
 It holds the parts that are the same whichever HTTP library is in use: the wire formats
 (encoding and decoding), the error type, and the progress accounting. It knows nothing about
@@ -77,9 +77,7 @@ lives.
 
 ## Formats
 
-Every format can encode. All but `text` can decode: text framing writes each string's bytes
-with no delimiter at all, so `["ab", "c"]` and `["a", "bc"]` produce identical bytes and
-splitting them back into items is not merely unimplemented but impossible.
+Every format can encode and decode.
 
 | Format                     | Encode | Decode | Content-Type                          |
 |----------------------------|--------|--------|---------------------------------------|
@@ -88,7 +86,14 @@ splitting them back into items is not merely unimplemented but impossible.
 | CSV                        | yes    | yes    | `text/csv`                            |
 | Protobuf (len-prefixed)    | yes    | yes    | `application/x-protobuf-stream`       |
 | Apache Arrow IPC           | yes    | yes    | `application/vnd.apache.arrow.stream` |
-| Text                       | yes    | no     | `text/plain; charset=utf-8`           |
+| Bytes                      | yes    | yes    | `application/octet-stream`            |
+| Text                       | yes    | yes    | `text/plain; charset=utf-8`           |
+
+Bytes and text have no delimiter by default, so items are written back to back.
+`with_delimiter("\n")` writes the delimiter after every item, and `with_separator("\n")` writes
+it between items. Items are not escaped, so an item that holds the delimiter, or ends in part
+of a delimiter that overlaps itself, decodes as more than one. The `BytesStreamFormat` rustdoc
+covers decoding and the length limit.
 
 The `default` features do not include any formats, so enable the ones you need.
 
@@ -102,8 +107,9 @@ where records begin cannot resynchronise, and `FramedRead` ends the stream.
 A *parser* turns one framed record into an item. Its errors are not terminal, and the stream
 continues with the next record.
 
-So a JSON lines body with one unparseable line reports that line and carries on, while a JSON
-array with one unparseable element stops, because its elements are not independently framed.
+So a JSON lines body with one unparseable line reports that line and carries on, and so does a
+JSON array with one element that is valid JSON but not the expected type. A JSON array with a
+syntax error stops, because the framer can no longer tell where the next element starts.
 
 Keeping the framer free of the item type also matters for the API of the crates built on this
 one: a decoder that structurally mentions `T` forces a `T: 'b` bound onto every caller's public

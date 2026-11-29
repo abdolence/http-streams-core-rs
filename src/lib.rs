@@ -27,18 +27,23 @@
 //!
 //! **Note:** the `default` features do not include any formats.
 //!
-//! - `json`: JSON array and JSON Lines (JSONL)
+//! - `json`: JSON array, as the whole body or at a path of object keys inside it, and JSON Lines
+//!   (JSONL)
 //! - `csv`: CSV
 //! - `protobuf`: length-prefixed Protobuf
 //! - `arrow`: Apache Arrow IPC
-//! - `text`: raw UTF-8 text (encode only, see below)
+//! - `bytes`: raw bytes, optionally delimited
+//! - `text`: UTF-8 text, optionally delimited; enables `bytes`
 //! - `tracing`: report progress and errors through [tracing]
 //!
-//! # Directionality
+//! Every format both encodes and decodes.
 //!
-//! Every format can encode. All but `text` can decode: text framing writes raw bytes with no
-//! delimiter, so `["ab", "c"]` and `["a", "bc"]` are byte-identical on the wire and splitting
-//! them back into items is not merely unimplemented but impossible.
+//! # Bytes and text
+//!
+//! `BytesStreamFormat` and `TextStreamFormat` split a body into items on an optional delimiter.
+//! Items are not escaped, so an item that holds the delimiter, or ends in part of a delimiter
+//! that overlaps itself, decodes as more than one. The rustdoc of `BytesStreamFormat` has the
+//! rest.
 //!
 //! [tracing]: https://docs.rs/tracing
 
@@ -46,8 +51,6 @@
 mod macros;
 
 pub mod buffer;
-pub mod content_type;
-pub mod envelope;
 pub mod error;
 pub mod format;
 pub mod progress;
@@ -67,8 +70,15 @@ cfg_protobuf! {
     mod protobuf_len_codec;
 }
 
+cfg_bytes! {
+    pub use bytes_format::{BytesEncoder, BytesStreamFormat};
+    pub use bytes_frame_codec::BytesFrameCodec;
+    mod bytes_format;
+    mod bytes_frame_codec;
+}
+
 cfg_text! {
-    pub use text_format::{TextEncoder, TextStreamFormat};
+    pub use text_format::{TextParser, TextStreamFormat};
     mod text_format;
 }
 
@@ -87,19 +97,23 @@ cfg_json! {
     };
     pub use json_array_codec::JsonArrayCodec;
     pub use json_nl_codec::JsonNewLineCodec;
+    pub use envelope::{EmptyJsonPathError, JsonPath};
+    pub mod envelope;
     mod json_array_codec;
     mod json_formats;
     mod json_nl_codec;
+    mod json_path_cursor;
 }
 
 pub use buffer::{buffer_bytes, buffer_ready_items};
-pub use content_type::ContentType;
-pub use envelope::StreamFormatEnvelope;
 pub use error::{StreamError, StreamErrorKind};
 pub use format::{
     DecodeOptions, DefaultFormat, FrameParser, IdentityParser, ItemEncoder, StreamFormat,
     StreamFormatDecode, StreamFormatEncode, DEFAULT_BUF_CAPACITY,
 };
+/// Re-exported so that formats and their callers name the `mime` version
+/// [`StreamFormat::accepts_content_type`] takes.
+pub use mime;
 pub use progress::{
     count_bytes, count_items, instrument, Counting, Direction, ErrorInfo, Progress, ProgressItem,
     ProgressOptions, Side, StreamContext, StreamErrorHandler, StreamOutcome, StreamProgress,

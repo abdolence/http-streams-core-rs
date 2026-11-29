@@ -1,21 +1,20 @@
 //! JSON array and JSON Lines, both directions.
 
-use crate::content_type::ContentType;
-use crate::envelope::StreamFormatEnvelope;
-use crate::error::{StreamError, StreamErrorKind};
+use crate::envelope::JsonPath;
+use crate::error::StreamError;
 use crate::format::{
     DecodeOptions, DefaultFormat, IdentityParser, ItemEncoder, StreamFormat, StreamFormatDecode,
     StreamFormatEncode,
 };
 use crate::json_array_codec::JsonArrayCodec;
 use crate::json_nl_codec::JsonNewLineCodec;
+use crate::json_path_cursor::{JsonPathCursor, PathEvent};
 use bytes::{BufMut, BytesMut};
+use mime::Mime;
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 
 const JSON_ARRAY_BEGIN: &[u8] = b"[";
 const JSON_ARRAY_END: &[u8] = b"]";
-const JSON_ARRAY_ENVELOPE_END: &[u8] = b"]}";
 const JSON_SEP: &[u8] = b",";
 const JSON_NL_SEP: &[u8] = b"\n";
 
@@ -35,40 +34,77 @@ const JSON_NL_ALIASES: &[&str] = &[
     "application/x-jsonl",
 ];
 
-/// A JSON array: `[item, item, …]`, optionally wrapped in an envelope object.
+/// A JSON array: `[item, item, …]`, as the whole body or at a path of object keys inside it.
+///
+/// Decoding reads the array at the format's path and checks the JSON around it without keeping
+/// it; [`JsonArrayCodec`] has the details.
 #[derive(Debug, Clone)]
 pub struct JsonArrayStreamFormat<E = ()>
 where
     E: Serialize,
 {
-    envelope: Option<StreamFormatEnvelope<E>>,
+    placement: ArrayPlacement<E>,
+}
+
+#[derive(Debug, Clone)]
+enum ArrayPlacement<E> {
+    Root,
+    Path(JsonPath),
+    /// `object` is serialised once per body, and the array is spliced into it at `path`.
+    Envelope {
+        object: E,
+        path: JsonPath,
+    },
 }
 
 impl JsonArrayStreamFormat {
-    /// A bare array.
+    /// A bare array: the array is the whole body.
     pub fn new() -> JsonArrayStreamFormat<()> {
-        JsonArrayStreamFormat { envelope: None }
+        JsonArrayStreamFormat {
+            placement: ArrayPlacement::Root,
+        }
     }
 
-    /// An array emitted as `array_field` of `envelope`.
+    /// An array at `path`, inside objects that hold nothing else when encoding.
     ///
-    /// Encode only: the decoder expects a bare array and will not unwrap an envelope.
-    pub fn with_envelope<E>(envelope: E, array_field: &str) -> JsonArrayStreamFormat<E>
+    /// The path `["result", "items"]` encodes as `{"result":{"items":[…]}}`. Decoding accepts
+    /// any other fields around the array and skips them.
+    pub fn at_path(path: impl Into<JsonPath>) -> JsonArrayStreamFormat<()> {
+        JsonArrayStreamFormat {
+            placement: ArrayPlacement::Path(path.into()),
+        }
+    }
+
+    /// An array at `path` inside `envelope`.
+    ///
+    /// The envelope is serialised once per body, and the array is spliced into it:
+    ///
+    /// - when the envelope has a value at `path`, the array takes that value's place, so a
+    ///   placeholder field such as `items: Option<Vec<T>>` left as `None` keeps its position;
+    /// - otherwise the array is appended to the deepest object on `path` that the envelope has,
+    ///   inside new objects for the keys that are missing.
+    ///
+    /// Every other field keeps the position the envelope's serialisation gave it. A value on
+    /// the way to `path` that is not an object, `null` included, fails the body before any
+    /// byte is written.
+    ///
+    /// Decoding reads the array at the same `path` and skips the envelope's own fields.
+    pub fn with_envelope<E>(envelope: E, path: impl Into<JsonPath>) -> JsonArrayStreamFormat<E>
     where
         E: Serialize,
     {
         JsonArrayStreamFormat {
-            envelope: Some(StreamFormatEnvelope {
+            placement: ArrayPlacement::Envelope {
                 object: envelope,
-                array_field: array_field.to_string(),
-            }),
+                path: path.into(),
+            },
         }
     }
 }
 
 impl Default for JsonArrayStreamFormat<()> {
     fn default() -> Self {
-        JsonArrayStreamFormat { envelope: None }
+        Self::new()
     }
 }
 
@@ -90,63 +126,85 @@ where
         JSON_ARRAY_CONTENT_TYPE
     }
 
-    fn accepts_content_type(&self, ct: &ContentType<'_>) -> bool {
-        ct.matches(JSON_ARRAY_CONTENT_TYPE) || ct.has_suffix("json")
+    fn accepts_content_type(&self, content_type: &Mime) -> bool {
+        content_type.essence_str() == JSON_ARRAY_CONTENT_TYPE
+            || content_type.suffix() == Some(mime::JSON)
     }
 }
 
 /// Per-stream state for [`JsonArrayStreamFormat`].
 ///
-/// The prologue is computed up front, in [`encoder`], because serialising the envelope can
+/// The framing is computed up front, in [`encoder`], because serialising the envelope can
 /// fail and the failure must be reported through the stream rather than panicking.
 ///
 /// [`encoder`]: StreamFormatEncode::encoder
 pub struct JsonArrayEncoder {
-    prologue: Result<Vec<u8>, Option<StreamError>>,
-    epilogue: &'static [u8],
+    framing: Result<ArrayFraming, Option<StreamError>>,
 }
 
 impl JsonArrayEncoder {
+    fn framing(&mut self) -> Result<&ArrayFraming, StreamError> {
+        match &mut self.framing {
+            Ok(framing) => Ok(framing),
+            // Taken rather than cloned: `StreamError` is not `Clone`, and the encode run stops
+            // at the first error anyway, so it can only be reported once.
+            Err(err) => Err(err
+                .take()
+                .unwrap_or_else(|| StreamError::codec_message("Bad envelope"))),
+        }
+    }
+}
+
+/// The bytes around the array's elements.
+struct ArrayFraming {
+    prologue: Vec<u8>,
+    epilogue: Vec<u8>,
+}
+
+impl ArrayFraming {
     fn bare() -> Self {
         Self {
-            prologue: Ok(JSON_ARRAY_BEGIN.to_vec()),
-            epilogue: JSON_ARRAY_END,
+            prologue: JSON_ARRAY_BEGIN.to_vec(),
+            epilogue: JSON_ARRAY_END.to_vec(),
         }
     }
 
-    fn enveloped<E: Serialize>(envelope: &StreamFormatEnvelope<E>) -> Self {
-        // The envelope object is serialised whole, then its trailing `}` is removed so the
-        // array can be appended as one more field. Anything shorter than `{}` is not an object
-        // and there is nothing sensible to append to.
-        let prologue = match serde_json::to_vec(&envelope.object) {
-            Ok(bytes) if bytes.len() > 1 => {
-                let mut buf = Vec::with_capacity(bytes.len() + envelope.array_field.len() + 4);
-                buf.extend_from_slice(&bytes[0..bytes.len() - 1]);
-                // `{}` serialises to two bytes and needs no separator; anything longer already
-                // has at least one field, so the array must be separated from it.
-                if bytes.len() > 2 {
-                    buf.extend_from_slice(JSON_SEP);
+    fn spliced(document: &[u8], path: &JsonPath) -> Result<Self, StreamError> {
+        let mut cursor = JsonPathCursor::new(Some(path.clone()));
+        let mut pos = 0;
+        let mut target_start = 0;
+        while let Some(event) = cursor.next_event(document, &mut pos)? {
+            match event {
+                PathEvent::TargetStart { .. } => target_start = pos - 1,
+                PathEvent::TargetEnd => {
+                    return Ok(Self {
+                        prologue: [&document[..target_start], JSON_ARRAY_BEGIN].concat(),
+                        epilogue: [JSON_ARRAY_END, &document[pos..]].concat(),
+                    })
                 }
-                buf.extend_from_slice(format!("\"{}\":", envelope.array_field).as_bytes());
-                buf.extend_from_slice(JSON_ARRAY_BEGIN);
-                Ok(buf)
+                PathEvent::KeyMissing { level, has_members } => {
+                    let object_end = pos - 1;
+                    let mut prologue = document[..object_end].to_vec();
+                    let mut epilogue = JSON_ARRAY_END.to_vec();
+                    if has_members {
+                        prologue.extend_from_slice(JSON_SEP);
+                    }
+                    for (index, key) in path.segments()[level..].iter().enumerate() {
+                        if index > 0 {
+                            prologue.push(b'{');
+                            epilogue.push(b'}');
+                        }
+                        serde_json::to_writer(&mut prologue, key).map_err(StreamError::codec)?;
+                        prologue.push(b':');
+                    }
+                    prologue.extend_from_slice(JSON_ARRAY_BEGIN);
+                    epilogue.extend_from_slice(&document[object_end..]);
+                    return Ok(Self { prologue, epilogue });
+                }
+                PathEvent::ElementStart | PathEvent::ElementEnd => {}
             }
-            Ok(bytes) => Err(Some(StreamError::new(
-                StreamErrorKind::CodecError,
-                None,
-                Some(format!("Too short envelope: {bytes:?}")),
-            ))),
-            Err(err) => Err(Some(StreamError::new(
-                StreamErrorKind::CodecError,
-                Some(Box::new(err)),
-                None,
-            ))),
-        };
-
-        Self {
-            prologue,
-            epilogue: JSON_ARRAY_ENVELOPE_END,
         }
+        Err(cursor.unfinished_error())
     }
 }
 
@@ -155,32 +213,19 @@ where
     T: Serialize,
 {
     fn prologue(&mut self, buf: &mut BytesMut) -> Result<(), StreamError> {
-        match &mut self.prologue {
-            Ok(bytes) => {
-                buf.extend_from_slice(bytes);
-                Ok(())
-            }
-            // Taken rather than cloned: `StreamError` is not `Clone`, and the encode run stops
-            // at the first error anyway, so it can only be reported once.
-            Err(err) => Err(err.take().unwrap_or_else(|| {
-                StreamError::new(StreamErrorKind::CodecError, None, Some("Bad envelope".into()))
-            })),
-        }
+        buf.extend_from_slice(&self.framing()?.prologue);
+        Ok(())
     }
 
     fn encode(&mut self, item: &T, index: u64, buf: &mut BytesMut) -> Result<(), StreamError> {
-        let mut writer = buf.writer();
         if index != 0 {
-            writer
-                .write_all(JSON_SEP)
-                .map_err(|err| StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None))?;
+            buf.extend_from_slice(JSON_SEP);
         }
-        serde_json::to_writer(&mut writer, item)
-            .map_err(|err| StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None))
+        serde_json::to_writer(buf.writer(), item).map_err(StreamError::codec)
     }
 
     fn epilogue(&mut self, buf: &mut BytesMut) -> Result<(), StreamError> {
-        buf.extend_from_slice(self.epilogue);
+        buf.extend_from_slice(&self.framing()?.epilogue);
         Ok(())
     }
 }
@@ -193,9 +238,15 @@ where
     type Encoder = JsonArrayEncoder;
 
     fn encoder(&self) -> Self::Encoder {
-        match &self.envelope {
-            Some(envelope) => JsonArrayEncoder::enveloped(envelope),
-            None => JsonArrayEncoder::bare(),
+        let framing = match &self.placement {
+            ArrayPlacement::Root => Ok(ArrayFraming::bare()),
+            ArrayPlacement::Path(path) => ArrayFraming::spliced(b"{}", path),
+            ArrayPlacement::Envelope { object, path } => serde_json::to_vec(object)
+                .map_err(StreamError::codec)
+                .and_then(|document| ArrayFraming::spliced(&document, path)),
+        };
+        JsonArrayEncoder {
+            framing: framing.map_err(Some),
         }
     }
 }
@@ -210,7 +261,13 @@ where
     type Parser = IdentityParser;
 
     fn framer(&self, options: &DecodeOptions) -> Self::Framer {
-        JsonArrayCodec::new_with_max_length(options.max_obj_len)
+        let path = match &self.placement {
+            ArrayPlacement::Root => None,
+            ArrayPlacement::Path(path) | ArrayPlacement::Envelope { path, .. } => {
+                Some(path.clone())
+            }
+        };
+        JsonArrayCodec::new(path, options.max_obj_len)
     }
 
     fn parser(&self) -> Self::Parser {
@@ -244,8 +301,8 @@ impl StreamFormat for JsonNewLineStreamFormat {
         JSON_NL_CONTENT_TYPE
     }
 
-    fn accepts_content_type(&self, ct: &ContentType<'_>) -> bool {
-        ct.matches_any(JSON_NL_ALIASES)
+    fn accepts_content_type(&self, content_type: &Mime) -> bool {
+        JSON_NL_ALIASES.contains(&content_type.essence_str())
     }
 }
 
@@ -258,12 +315,9 @@ where
     T: Serialize,
 {
     fn encode(&mut self, item: &T, _index: u64, buf: &mut BytesMut) -> Result<(), StreamError> {
-        let mut writer = buf.writer();
-        serde_json::to_writer(&mut writer, item)
-            .map_err(|err| StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None))?;
-        writer
-            .write_all(JSON_NL_SEP)
-            .map_err(|err| StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None))
+        serde_json::to_writer(buf.writer(), item).map_err(StreamError::codec)?;
+        buf.extend_from_slice(JSON_NL_SEP);
+        Ok(())
     }
 }
 

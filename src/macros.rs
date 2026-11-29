@@ -41,6 +41,16 @@ macro_rules! cfg_arrow {
     };
 }
 
+macro_rules! cfg_bytes {
+    ($($item:item)*) => {
+        $(
+            #[cfg(feature = "bytes")]
+            #[cfg_attr(docsrs, doc(cfg(feature = "bytes")))]
+            $item
+        )*
+    };
+}
+
 macro_rules! cfg_text {
     ($($item:item)*) => {
         $(

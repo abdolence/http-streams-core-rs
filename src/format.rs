@@ -11,9 +11,9 @@
 //! [`tokio_util::codec::Encoder`] lacks (`FramedWrite` never calls anything at end of stream),
 //! and the reason this crate does not implement that trait.
 
-use crate::content_type::ContentType;
 use crate::error::StreamError;
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
+use mime::Mime;
 
 /// Identity and content-type negotiation, shared by both directions.
 pub trait StreamFormat {
@@ -25,10 +25,19 @@ pub trait StreamFormat {
 
     /// Whether an incoming `Content-Type` should be accepted as this format.
     ///
-    /// Implementations should be lenient about parameters, which [`ContentType`] has already
-    /// stripped, and should accept the well-known aliases for their wire format.
-    fn accepts_content_type(&self, ct: &ContentType<'_>) -> bool {
-        ct.matches(self.default_content_type())
+    /// Implementations should ignore parameters unless one changes how the body must be read
+    /// (a text format checks the `charset`), and should accept the well-known aliases for their
+    /// wire format. `mime` lowercases the type, subtype and `charset` value when it parses, so
+    /// compare them with lowercase names.
+    ///
+    /// The default accepts an essence equal to [`default_content_type`], ignoring case, so a
+    /// format whose default carries parameters overrides it.
+    ///
+    /// [`default_content_type`]: StreamFormat::default_content_type
+    fn accepts_content_type(&self, content_type: &Mime) -> bool {
+        content_type
+            .essence_str()
+            .eq_ignore_ascii_case(self.default_content_type())
     }
 }
 
@@ -86,14 +95,20 @@ pub trait FrameParser<F, T> {
 
 /// Yields frames unchanged, for formats whose framer already produces items.
 ///
-/// Used by every format whose framing cannot be separated from deserialisation. A JSON array
-/// element is not self-delimiting, so finding its end and parsing it are one operation.
+/// Used by the JSON formats, whose framers deserialise as they frame, and by the bytes format,
+/// whose frames are its items.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IdentityParser;
 
 impl<T> FrameParser<Result<T, StreamError>, T> for IdentityParser {
     fn parse(&self, frame: Result<T, StreamError>) -> Result<T, StreamError> {
         frame
+    }
+}
+
+impl FrameParser<Bytes, Bytes> for IdentityParser {
+    fn parse(&self, frame: Bytes) -> Result<Bytes, StreamError> {
+        Ok(frame)
     }
 }
 

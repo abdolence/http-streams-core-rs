@@ -1,4 +1,6 @@
-//! Framing and round-trip tests for the binary formats, plus the text encoder.
+#![cfg(any(feature = "protobuf", feature = "arrow"))]
+
+//! Framing and round-trip tests for the binary formats.
 
 use bytes::Bytes;
 use futures::StreamExt;
@@ -182,17 +184,17 @@ mod protobuf {
 
     #[tokio::test]
     async fn content_type_negotiation() {
-        use http_streams_core::{ContentType, StreamFormat};
+        use http_streams_core::StreamFormat;
 
         let format = ProtobufStreamFormat::new();
         assert_eq!(
             format.default_content_type(),
             "application/x-protobuf-stream"
         );
-        assert!(format.accepts_content_type(&ContentType::parse("application/x-protobuf-stream")));
-        assert!(format.accepts_content_type(&ContentType::parse("application/protobuf")));
+        assert!(format.accepts_content_type(&"application/x-protobuf-stream".parse().unwrap()));
+        assert!(format.accepts_content_type(&"application/protobuf".parse().unwrap()));
         // Accepting this would mean decoding any unlabelled binary body as protobuf frames.
-        assert!(!format.accepts_content_type(&ContentType::parse("application/octet-stream")));
+        assert!(!format.accepts_content_type(&"application/octet-stream".parse().unwrap()));
     }
 }
 
@@ -263,7 +265,7 @@ mod arrow_ipc {
 
     #[tokio::test]
     async fn content_type_negotiation() {
-        use http_streams_core::{ContentType, StreamFormat};
+        use http_streams_core::StreamFormat;
 
         let format = ArrowRecordBatchIpcStreamFormat::new(schema());
         assert_eq!(
@@ -271,36 +273,8 @@ mod arrow_ipc {
             "application/vnd.apache.arrow.stream"
         );
         assert!(
-            format.accepts_content_type(&ContentType::parse("application/vnd.apache.arrow.stream"))
+            format.accepts_content_type(&"application/vnd.apache.arrow.stream".parse().unwrap())
         );
-        assert!(!format.accepts_content_type(&ContentType::parse("application/json")));
-    }
-}
-
-#[cfg(feature = "text")]
-mod text {
-    use super::*;
-    use http_streams_core::TextStreamFormat;
-
-    /// The framing that makes decoding impossible: no delimiter, so these two inputs are
-    /// indistinguishable on the wire. This test documents that, rather than working around it.
-    #[tokio::test]
-    async fn writes_raw_bytes_with_no_delimiter() {
-        let a = encode(
-            &TextStreamFormat::new(),
-            vec!["ab".to_string(), "c".to_string()],
-        )
-        .await;
-        let b = encode(
-            &TextStreamFormat::new(),
-            vec!["a".to_string(), "bc".to_string()],
-        )
-        .await;
-
-        assert_eq!(String::from_utf8(a.clone()).unwrap(), "abc");
-        assert_eq!(
-            a, b,
-            "different item boundaries produce identical bytes, which is why there is no decoder"
-        );
+        assert!(!format.accepts_content_type(&"application/json".parse().unwrap()));
     }
 }

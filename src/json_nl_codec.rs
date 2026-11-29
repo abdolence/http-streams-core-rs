@@ -3,7 +3,7 @@
 //! The easy direction: `serde_json` escapes newlines inside strings, so a raw `\n` can only
 //! ever be a record separator and a line split is safe.
 
-use crate::error::{StreamError, StreamErrorKind};
+use crate::error::StreamError;
 use bytes::BytesMut;
 use serde::Deserialize;
 use std::marker::PhantomData;
@@ -36,11 +36,9 @@ impl<T> JsonNewLineCodec<T> {
 /// [`MaxLenReachedError`]: StreamErrorKind::MaxLenReachedError
 fn frame_error(err: LinesCodecError) -> StreamError {
     match err {
-        LinesCodecError::MaxLineLengthExceeded => StreamError::new(
-            StreamErrorKind::MaxLenReachedError,
-            None,
-            Some("Max line length reached".into()),
-        ),
+        LinesCodecError::MaxLineLengthExceeded => {
+            StreamError::max_len_reached("Max line length reached")
+        }
         LinesCodecError::Io(err) => StreamError::from(err),
     }
 }
@@ -53,10 +51,7 @@ fn parse<T>(line: &str) -> Option<Result<T, StreamError>>
 where
     T: for<'de> Deserialize<'de>,
 {
-    Some(
-        serde_json::from_str(line)
-            .map_err(|err| StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None)),
-    )
+    Some(serde_json::from_str(line).map_err(StreamError::codec))
 }
 
 impl<T> Decoder for JsonNewLineCodec<T>

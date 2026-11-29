@@ -1,12 +1,11 @@
 //! Apache Arrow IPC, both directions.
 
-use crate::content_type::ContentType;
-use crate::error::{StreamError, StreamErrorKind};
+use crate::arrow_ipc_codec::ArrowIpcCodec;
+use crate::error::StreamError;
 use crate::format::{
     DecodeOptions, IdentityParser, ItemEncoder, StreamFormat, StreamFormatDecode,
     StreamFormatEncode,
 };
-use crate::arrow_ipc_codec::ArrowIpcCodec;
 use arrow::array::RecordBatch;
 use arrow::datatypes::{Schema, SchemaRef};
 use arrow::error::ArrowError;
@@ -14,6 +13,7 @@ use arrow::ipc::writer::{
     write_message, DictionaryTracker, IpcDataGenerator, IpcWriteContext, IpcWriteOptions,
 };
 use bytes::{BufMut, BytesMut};
+use mime::Mime;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -71,13 +71,13 @@ impl StreamFormat for ArrowRecordBatchIpcStreamFormat {
         ARROW_CONTENT_TYPE
     }
 
-    fn accepts_content_type(&self, ct: &ContentType<'_>) -> bool {
-        ct.matches(ARROW_CONTENT_TYPE)
+    fn accepts_content_type(&self, content_type: &Mime) -> bool {
+        content_type.essence_str() == ARROW_CONTENT_TYPE
     }
 }
 
 fn arrow_error(err: ArrowError) -> StreamError {
-    StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None)
+    StreamError::codec(err)
 }
 
 /// Per-stream state for [`ArrowRecordBatchIpcStreamFormat`].
@@ -126,9 +126,7 @@ impl ItemEncoder<RecordBatch> for ArrowIpcEncoder {
         }
 
         write_message(&mut writer, encoded_message, &self.options).map_err(arrow_error)?;
-        writer.flush().map_err(|err| {
-            StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None)
-        })
+        writer.flush().map_err(StreamError::codec)
     }
 
     /// The end-of-stream marker. Emitted only on a clean end, so a truncated body stays

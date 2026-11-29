@@ -11,7 +11,7 @@
 //!    mentions `T` forces a `T: 'b` bound onto every caller's public signature; deserialisation
 //!    therefore happens in a separate step, where `T` appears only as a return type.
 
-use crate::error::{StreamError, StreamErrorKind};
+use crate::error::StreamError;
 use bytes::{Buf, BytesMut};
 use csv_core::{ReadRecordResult, Reader as CoreReader};
 use tokio_util::codec::Decoder;
@@ -123,11 +123,7 @@ impl CsvRecordCodec {
                 .outlen
                 .saturating_add(self.endlen.saturating_mul(std::mem::size_of::<usize>()));
             if record_bytes > self.max_len {
-                return Err(StreamError::new(
-                    StreamErrorKind::MaxLenReachedError,
-                    None,
-                    Some("Max record length reached".into()),
-                ));
+                return Err(StreamError::max_len_reached("Max record length reached"));
             }
 
             match res {
