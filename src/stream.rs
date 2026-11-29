@@ -1,10 +1,12 @@
 //! Driving an [`ItemEncoder`] or a [`Decoder`] over a stream.
 //!
-//! These two functions are the API boundary that keeps `tokio-util` an implementation detail:
-//! a caller hands in a byte stream and gets items back (or vice versa) without ever
-//! naming `FramedRead`, `StreamReader` or [`Decoder`].
+//! These two functions hide `FramedRead` and `StreamReader`: a caller hands in a byte stream and
+//! gets items back (or vice versa). `tokio-util` 0.7 is still part of the public API, because
+//! [`StreamFormatDecode::Framer`] is a [`Decoder`]; the crate re-exports `Decoder` so that a
+//! format implemented elsewhere names the version this crate uses.
 //!
 //! [`Decoder`]: tokio_util::codec::Decoder
+//! [`StreamFormatDecode::Framer`]: crate::format::StreamFormatDecode::Framer
 
 use crate::error::StreamError;
 use crate::format::{DecodeOptions, FrameParser, ItemEncoder};

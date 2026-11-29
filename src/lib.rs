@@ -113,6 +113,9 @@ pub use progress::{
     StreamProgressHandler, DEFAULT_PROGRESS_INTERVAL,
 };
 pub use stream::{decode_stream, encode_stream};
+/// Re-exported so that formats and their callers name the `tokio-util` version
+/// [`StreamFormatDecode::Framer`] is a [`Decoder`] of.
+pub use tokio_util::codec::Decoder;
 
 /// Alias for the [`Result`] type produced by streaming a body in either direction.
 pub type StreamResult<T> = std::result::Result<T, StreamError>;
