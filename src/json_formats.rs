@@ -302,14 +302,11 @@ where
 
 /// JSON Lines: one JSON value per line, newline-terminated.
 ///
-/// When decoding, a line that does not deserialise as the item type is yielded as an error
-/// item, and decoding continues with the next line. A line longer than the length limit, or
-/// one that is not valid UTF-8, ends the stream with an error instead: a
-/// [`MaxLenReachedError`] or an [`InputOutputError`]. The text format differs, yielding an
-/// invalid line as an error item.
+/// When decoding, a line that does not deserialise as the item type, whether because it is not
+/// JSON or not UTF-8, is yielded as an error item, and decoding continues with the next line. A
+/// line longer than the length limit ends the stream with a [`MaxLenReachedError`].
 ///
 /// [`MaxLenReachedError`]: crate::StreamErrorKind::MaxLenReachedError
-/// [`InputOutputError`]: crate::StreamErrorKind::InputOutputError
 #[derive(Debug, Clone, Copy, Default)]
 pub struct JsonNewLineStreamFormat;
 
