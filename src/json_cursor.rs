@@ -2,11 +2,13 @@
 //!
 //! One tokeniser checks every byte of the document, whether it belongs to the streamed array or
 //! to a value around it that is skipped, so both are held to the same grammar. The decoder runs
-//! the cursor over the body; the encoder runs it over the serialised envelope to find where the
-//! array goes.
+//! the cursor over the body a buffer at a time; the encoder asks it where the array goes in the
+//! serialised envelope.
 
 use crate::envelope::JsonPath;
 use crate::error::StreamError;
+use bytes::{Buf, BytesMut};
+use std::ops::Range;
 
 /// How much deeper than the array the document may nest.
 ///
@@ -18,8 +20,44 @@ const MAX_NESTING_BELOW_ARRAY: usize = 128;
 /// bytes exceed six per byte of a path key, plus its quotes, cannot be equal to it.
 const MAX_ESCAPED_BYTES_PER_KEY_BYTE: usize = 6;
 
+/// Where the array goes in a serialised envelope.
+pub enum ArraySlot {
+    /// The envelope has a value at the path, at these bytes, and the array takes its place.
+    Value(Range<usize>),
+    /// The object the first `level` keys of the path lead to has no next key. Its `}` is at
+    /// `object_end`, and the rest of the path goes just before it.
+    Missing {
+        level: usize,
+        object_end: usize,
+        has_members: bool,
+    },
+}
+
+impl ArraySlot {
+    /// The slot for the array at `path` in `document`, which must be a whole JSON value.
+    pub fn find(document: &[u8], path: &JsonPath) -> Result<Self, StreamError> {
+        let mut cursor = JsonCursor::new(Some(path.clone()), usize::MAX);
+        let mut value_start = 0;
+        while let Some(event) = cursor.next_event(document)? {
+            match event {
+                PathEvent::TargetStart { .. } => value_start = cursor.scanned - 1,
+                PathEvent::TargetEnd => return Ok(Self::Value(value_start..cursor.scanned)),
+                PathEvent::KeyMissing { level, has_members } => {
+                    return Ok(Self::Missing {
+                        level,
+                        object_end: cursor.scanned - 1,
+                        has_members,
+                    })
+                }
+                PathEvent::ElementStart | PathEvent::ElementEnd => {}
+            }
+        }
+        Err(cursor.unfinished_error())
+    }
+}
+
 /// What the cursor found, reported right after the byte that showed it.
-pub enum PathEvent {
+enum PathEvent {
     /// The value at the path has started with the byte just consumed.
     TargetStart { is_array: bool },
     /// The value at the path has ended with the bytes consumed so far.
@@ -44,44 +82,157 @@ enum Phase {
         level: usize,
         has_members: bool,
     },
+    /// Inside the value at the path, between its elements.
     InTarget,
+    InElement,
     AfterTarget,
 }
 
+/// Splits the elements of a JSON array off the front of a growing buffer, checking the rest of
+/// the document as it passes.
+///
+/// The cursor owns everything it needs between calls, so a caller feeds it whatever bytes have
+/// arrived, however they are chunked, and gets the same elements and the same errors.
 #[derive(Debug, Clone)]
-pub struct JsonPathCursor {
+pub struct JsonCursor {
     tokenizer: Tokenizer,
     path: Option<JsonPath>,
     phase: Phase,
     /// The raw bytes, quotes included, of a key that may be the next one on the path.
     key: Option<Vec<u8>>,
+    /// Bytes at the front of the buffer that have been stepped through.
+    scanned: usize,
+    /// The longest element allowed, in bytes, and the longest envelope.
+    max_length: usize,
+    /// The document outside the array, when the caller wants it.
+    envelope: Option<Envelope>,
 }
 
-impl JsonPathCursor {
-    /// A cursor for the value at `path`, or for the root value when there is no path.
-    pub fn new(path: Option<JsonPath>) -> Self {
+/// The document without the array's member, which is the array's key, the array, and one comma
+/// next to them.
+#[derive(Debug, Clone, Default)]
+struct Envelope {
+    bytes: Vec<u8>,
+    /// Where the array's member starts in `bytes`, with the separator before it, should the next
+    /// key of the object holding the array be the array's: just past the object's `{` or the
+    /// value of its last member.
+    member_start: usize,
+    /// The array's member was the first in its object, so the comma after it goes instead.
+    skip_comma: bool,
+}
+
+impl Envelope {
+    fn push(&mut self, byte: u8, max_length: usize) -> Result<(), StreamError> {
+        if self.skip_comma && !byte.is_ascii_whitespace() {
+            self.skip_comma = false;
+            if byte == b',' {
+                return Ok(());
+            }
+        }
+        if self.bytes.len() == max_length {
+            return Err(StreamError::max_len_reached(format!(
+                "the JSON around the array is longer than {max_length} bytes"
+            )));
+        }
+        self.bytes.push(byte);
+        Ok(())
+    }
+
+    fn mark_member_start(&mut self) {
+        self.member_start = self.bytes.len();
+    }
+
+    fn cut_member(&mut self, is_first: bool) {
+        self.bytes.truncate(self.member_start);
+        self.skip_comma = is_first;
+    }
+}
+
+impl JsonCursor {
+    /// A cursor for the array at `path`, or for the root value when there is no path, that
+    /// refuses an element longer than `max_length` bytes.
+    pub fn new(path: Option<JsonPath>, max_length: usize) -> Self {
         let array_level = path.as_ref().map_or(0, |path| path.segments().len());
         Self {
             tokenizer: Tokenizer::new(array_level + 1 + MAX_NESTING_BELOW_ARRAY),
             path,
             phase: Phase::Expecting { level: 0 },
             key: None,
+            scanned: 0,
+            max_length,
+            envelope: None,
         }
     }
 
-    /// Steps through `input` from `*pos`, stopping right after the first event or at its end.
+    /// A cursor like [`new`](Self::new) that also keeps the document outside the array, without
+    /// the array's member, and refuses it too past `max_length` bytes.
+    pub fn keeping_envelope(path: JsonPath, max_length: usize) -> Self {
+        Self {
+            envelope: Some(Envelope::default()),
+            ..Self::new(Some(path), max_length)
+        }
+    }
+
+    /// Splits the next whole element of the array off the front of `buf`.
     ///
-    /// After an end event `*pos` is just past the value's last byte, and after a start event
+    /// The bytes before it are checked and dropped from `buf`. When `buf` ends inside an
+    /// element, that element's bytes so far stay in `buf` for the next call, and nothing else
+    /// does.
+    pub fn next_element(&mut self, buf: &mut BytesMut) -> Result<Option<BytesMut>, StreamError> {
+        while let Some(event) = self.next_event(buf)? {
+            match event {
+                PathEvent::ElementStart => {
+                    buf.advance(self.scanned - 1);
+                    self.scanned = 1;
+                }
+                PathEvent::ElementEnd => {
+                    let element = buf.split_to(self.scanned);
+                    self.scanned = 0;
+                    self.check_element_length(element.len())?;
+                    return Ok(Some(element));
+                }
+                PathEvent::TargetStart { is_array: false } => return Err(self.not_an_array_error()),
+                PathEvent::KeyMissing { .. } => return Err(self.key_missing_error()),
+                PathEvent::TargetStart { is_array: true } | PathEvent::TargetEnd => {}
+            }
+        }
+
+        if matches!(self.phase, Phase::InElement) {
+            self.check_element_length(self.scanned)?;
+        } else {
+            buf.advance(self.scanned);
+            self.scanned = 0;
+        }
+        Ok(None)
+    }
+
+    /// Fails unless the document is complete, for when the body has ended.
+    pub fn finish(&self) -> Result<(), StreamError> {
+        if self.tokenizer.is_complete() {
+            Ok(())
+        } else {
+            Err(self.unfinished_error())
+        }
+    }
+
+    /// The envelope kept so far, if this cursor keeps one. It is whole once [`finish`] succeeds.
+    ///
+    /// [`finish`]: Self::finish
+    pub fn take_envelope(&mut self) -> Option<Vec<u8>> {
+        self.envelope.take().map(|envelope| envelope.bytes)
+    }
+
+    /// Steps through `input` from the cursor's place, stopping right after the first event or at
+    /// the end of `input`.
+    ///
+    /// After an end event the cursor is just past the value's last byte, and after a start event
     /// just past its first.
-    pub fn next_event(
-        &mut self,
-        input: &[u8],
-        pos: &mut usize,
-    ) -> Result<Option<PathEvent>, StreamError> {
-        while let Some(&byte) = input.get(*pos) {
+    fn next_event(&mut self, input: &[u8]) -> Result<Option<PathEvent>, StreamError> {
+        while let Some(&byte) = input.get(self.scanned) {
             let token = self.tokenizer.step(byte)?;
             if !matches!(token, Token::NumberEnd { .. }) {
-                *pos += 1;
+                self.scanned += 1;
+                self.keep(byte)?;
             }
             if let Some(event) = self.follow(token, byte)? {
                 return Ok(Some(event));
@@ -90,25 +241,53 @@ impl JsonPathCursor {
         Ok(None)
     }
 
-    pub fn is_complete(&self) -> bool {
-        self.tokenizer.is_complete()
+    /// Adds a byte just consumed to the envelope, unless it belongs to the array's member.
+    fn keep(&mut self, byte: u8) -> Result<(), StreamError> {
+        let array_level = self.segments().len();
+        let is_outside_member = match self.phase {
+            Phase::Expecting { level } => level < array_level,
+            Phase::Seeking { .. } | Phase::AfterTarget => true,
+            Phase::InTarget | Phase::InElement => false,
+        };
+        match &mut self.envelope {
+            Some(envelope) if is_outside_member => envelope.push(byte, self.max_length),
+            _ => Ok(()),
+        }
     }
 
-    pub fn not_an_array_error(&self) -> StreamError {
+    /// The envelope, while the cursor is inside the object that holds the array's key.
+    fn envelope_at(&mut self, level: usize) -> Option<&mut Envelope> {
+        let holds_array_key = level + 1 == self.segments().len();
+        self.envelope.as_mut().filter(|_| holds_array_key)
+    }
+
+    fn check_element_length(&self, element_len: usize) -> Result<(), StreamError> {
+        if element_len > self.max_length {
+            return Err(StreamError::max_len_reached(format!(
+                "an array element is longer than {} bytes",
+                self.max_length
+            )));
+        }
+        Ok(())
+    }
+
+    fn not_an_array_error(&self) -> StreamError {
         StreamError::codec_message(format!("{} is not an array", self.target_name()))
     }
 
-    pub fn key_missing_error(&self) -> StreamError {
+    fn key_missing_error(&self) -> StreamError {
         StreamError::codec_message(format!("the JSON document has no {}", self.target_name()))
     }
 
-    pub fn unfinished_error(&self) -> StreamError {
+    fn unfinished_error(&self) -> StreamError {
         let target = self.target_name();
         StreamError::codec_message(match self.phase {
             Phase::Expecting { .. } | Phase::Seeking { .. } => {
                 format!("the JSON document ended before {target}")
             }
-            Phase::InTarget => format!("the JSON document ended inside {target}"),
+            Phase::InTarget | Phase::InElement => {
+                format!("the JSON document ended inside {target}")
+            }
             Phase::AfterTarget => {
                 format!("the JSON document ended after {target}, before its own end")
             }
@@ -140,6 +319,9 @@ impl JsonPathCursor {
                         level,
                         has_members: false,
                     };
+                    if let Some(envelope) = self.envelope_at(level) {
+                        envelope.mark_member_start();
+                    }
                     None
                 } else {
                     return Err(StreamError::codec_message(format!(
@@ -149,10 +331,6 @@ impl JsonPathCursor {
                 }
             }
             (Phase::Seeking { level, .. }, Token::KeyStart { level: at }) if at == level + 1 => {
-                self.phase = Phase::Seeking {
-                    level,
-                    has_members: true,
-                };
                 self.key = Some(vec![byte]);
                 None
             }
@@ -167,7 +345,7 @@ impl JsonPathCursor {
                 }
                 None
             }
-            (Phase::Seeking { level, .. }, Token::KeyEnd) => {
+            (Phase::Seeking { level, has_members }, Token::KeyEnd) => {
                 if let Some(mut raw) = self.key.take() {
                     raw.push(byte);
                     // A lone surrogate passes the tokeniser but not serde_json: such a key is
@@ -176,7 +354,23 @@ impl JsonPathCursor {
                         .is_ok_and(|key| key == self.segments()[level]);
                     if is_path_key {
                         self.phase = Phase::Expecting { level: level + 1 };
+                        if let Some(envelope) = self.envelope_at(level) {
+                            envelope.cut_member(!has_members);
+                        }
                     }
+                }
+                None
+            }
+            (
+                Phase::Seeking { level, .. },
+                Token::ValueEnd { level: at } | Token::NumberEnd { level: at },
+            ) if at == level + 1 => {
+                self.phase = Phase::Seeking {
+                    level,
+                    has_members: true,
+                };
+                if let Some(envelope) = self.envelope_at(level) {
+                    envelope.mark_member_start();
                 }
                 None
             }
@@ -186,17 +380,20 @@ impl JsonPathCursor {
                 Some(PathEvent::KeyMissing { level, has_members })
             }
             (Phase::InTarget, Token::ValueStart { level }) if level == array_level + 1 => {
+                self.phase = Phase::InElement;
                 Some(PathEvent::ElementStart)
             }
-            (Phase::InTarget, Token::ValueEnd { level } | Token::NumberEnd { level }) => {
-                if level == array_level + 1 {
-                    Some(PathEvent::ElementEnd)
-                } else if level == array_level {
-                    self.phase = Phase::AfterTarget;
-                    Some(PathEvent::TargetEnd)
-                } else {
-                    None
-                }
+            (Phase::InElement, Token::ValueEnd { level } | Token::NumberEnd { level })
+                if level == array_level + 1 =>
+            {
+                self.phase = Phase::InTarget;
+                Some(PathEvent::ElementEnd)
+            }
+            (Phase::InTarget, Token::ValueEnd { level } | Token::NumberEnd { level })
+                if level == array_level =>
+            {
+                self.phase = Phase::AfterTarget;
+                Some(PathEvent::TargetEnd)
             }
             _ => None,
         };

@@ -7,8 +7,8 @@ use crate::format::{
     StreamFormatEncode,
 };
 use crate::json_array_codec::JsonArrayCodec;
+use crate::json_cursor::ArraySlot;
 use crate::json_nl_codec::JsonNewLineCodec;
-use crate::json_path_cursor::{JsonPathCursor, PathEvent};
 use bytes::{BufMut, BytesMut};
 use mime::Mime;
 use serde::{Deserialize, Serialize};
@@ -68,7 +68,8 @@ impl JsonArrayStreamFormat {
     /// An array at `path`, inside objects that hold nothing else when encoding.
     ///
     /// The path `["result", "items"]` encodes as `{"result":{"items":[…]}}`. Decoding accepts
-    /// any other fields around the array and skips them.
+    /// any other fields around the array and skips them;
+    /// [`decode_json_array_with_envelope`](crate::decode_json_array_with_envelope) keeps them.
     pub fn at_path(path: impl Into<JsonPath>) -> JsonArrayStreamFormat<()> {
         JsonArrayStreamFormat {
             placement: ArrayPlacement::Path(path.into()),
@@ -88,7 +89,8 @@ impl JsonArrayStreamFormat {
     /// the way to `path` that is not an object, `null` included, fails the body before any
     /// byte is written.
     ///
-    /// Decoding reads the array at the same `path` and skips the envelope's own fields.
+    /// Decoding reads the array at the same `path` and skips the envelope's own fields;
+    /// [`decode_json_array_with_envelope`](crate::decode_json_array_with_envelope) returns them.
     pub fn with_envelope<E>(envelope: E, path: impl Into<JsonPath>) -> JsonArrayStreamFormat<E>
     where
         E: Serialize,
@@ -98,6 +100,27 @@ impl JsonArrayStreamFormat {
                 object: envelope,
                 path: path.into(),
             },
+        }
+    }
+}
+
+impl<E> JsonArrayStreamFormat<E>
+where
+    E: Serialize,
+{
+    /// The path to the array, or `None` when the array is the whole body.
+    ///
+    /// ```
+    /// use http_streams_core::{JsonArrayStreamFormat, JsonPath};
+    ///
+    /// let items = JsonPath::from("items");
+    /// assert_eq!(JsonArrayStreamFormat::at_path("items").path(), Some(&items));
+    /// assert_eq!(JsonArrayStreamFormat::new().path(), None);
+    /// ```
+    pub fn path(&self) -> Option<&JsonPath> {
+        match &self.placement {
+            ArrayPlacement::Root => None,
+            ArrayPlacement::Path(path) | ArrayPlacement::Envelope { path, .. } => Some(path),
         }
     }
 }
@@ -170,41 +193,34 @@ impl ArrayFraming {
     }
 
     fn spliced(document: &[u8], path: &JsonPath) -> Result<Self, StreamError> {
-        let mut cursor = JsonPathCursor::new(Some(path.clone()));
-        let mut pos = 0;
-        let mut target_start = 0;
-        while let Some(event) = cursor.next_event(document, &mut pos)? {
-            match event {
-                PathEvent::TargetStart { .. } => target_start = pos - 1,
-                PathEvent::TargetEnd => {
-                    return Ok(Self {
-                        prologue: [&document[..target_start], JSON_ARRAY_BEGIN].concat(),
-                        epilogue: [JSON_ARRAY_END, &document[pos..]].concat(),
-                    })
+        match ArraySlot::find(document, path)? {
+            ArraySlot::Value(value) => Ok(Self {
+                prologue: [&document[..value.start], JSON_ARRAY_BEGIN].concat(),
+                epilogue: [JSON_ARRAY_END, &document[value.end..]].concat(),
+            }),
+            ArraySlot::Missing {
+                level,
+                object_end,
+                has_members,
+            } => {
+                let mut prologue = document[..object_end].to_vec();
+                let mut epilogue = JSON_ARRAY_END.to_vec();
+                if has_members {
+                    prologue.extend_from_slice(JSON_SEP);
                 }
-                PathEvent::KeyMissing { level, has_members } => {
-                    let object_end = pos - 1;
-                    let mut prologue = document[..object_end].to_vec();
-                    let mut epilogue = JSON_ARRAY_END.to_vec();
-                    if has_members {
-                        prologue.extend_from_slice(JSON_SEP);
+                for (index, key) in path.segments()[level..].iter().enumerate() {
+                    if index > 0 {
+                        prologue.push(b'{');
+                        epilogue.push(b'}');
                     }
-                    for (index, key) in path.segments()[level..].iter().enumerate() {
-                        if index > 0 {
-                            prologue.push(b'{');
-                            epilogue.push(b'}');
-                        }
-                        serde_json::to_writer(&mut prologue, key).map_err(StreamError::codec)?;
-                        prologue.push(b':');
-                    }
-                    prologue.extend_from_slice(JSON_ARRAY_BEGIN);
-                    epilogue.extend_from_slice(&document[object_end..]);
-                    return Ok(Self { prologue, epilogue });
+                    serde_json::to_writer(&mut prologue, key).map_err(StreamError::codec)?;
+                    prologue.push(b':');
                 }
-                PathEvent::ElementStart | PathEvent::ElementEnd => {}
+                prologue.extend_from_slice(JSON_ARRAY_BEGIN);
+                epilogue.extend_from_slice(&document[object_end..]);
+                Ok(Self { prologue, epilogue })
             }
         }
-        Err(cursor.unfinished_error())
     }
 }
 
@@ -261,13 +277,7 @@ where
     type Parser = IdentityParser;
 
     fn framer(&self, options: &DecodeOptions) -> Self::Framer {
-        let path = match &self.placement {
-            ArrayPlacement::Root => None,
-            ArrayPlacement::Path(path) | ArrayPlacement::Envelope { path, .. } => {
-                Some(path.clone())
-            }
-        };
-        JsonArrayCodec::new(path, options.max_obj_len)
+        JsonArrayCodec::new(self.path().cloned(), options.max_obj_len)
     }
 
     fn parser(&self) -> Self::Parser {

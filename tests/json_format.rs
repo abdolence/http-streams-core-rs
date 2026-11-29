@@ -9,11 +9,11 @@
 //! published `axum-streams` output lives in `reqwest-streams`, which already dev-depends on it.
 
 use bytes::{Bytes, BytesMut};
-use futures::StreamExt;
+use futures::{Stream, StreamExt};
 use http_streams_core::format::{DecodeOptions, StreamFormatDecode, StreamFormatEncode};
 use http_streams_core::{
-    decode_stream, encode_stream, ItemEncoder, JsonArrayStreamFormat, JsonNewLineStreamFormat,
-    JsonPath, StreamError, StreamErrorKind,
+    decode_json_array_with_envelope, decode_stream, encode_stream, ItemEncoder,
+    JsonArrayStreamFormat, JsonNewLineStreamFormat, JsonPath, StreamError, StreamErrorKind,
 };
 use serde::{Deserialize, Serialize};
 use tokio_util::codec::Decoder;
@@ -136,16 +136,41 @@ where
     F::Parser: 'static,
     T: Send + 'static,
 {
-    let chunks: Vec<Result<Bytes, std::io::Error>> = bytes
-        .chunks(chunk_size)
-        .map(|c| Ok(Bytes::copy_from_slice(c)))
-        .collect();
-    let source = futures::stream::iter(chunks);
+    let source = chunked(bytes, chunk_size);
     let framer = format.framer(options);
     let parser = format.parser();
     Box::pin(decode_stream(source, framer, parser, options))
         .collect()
         .await
+}
+
+/// The elements and the envelope of `bytes` fed in chunks of exactly `chunk_size`, read the way
+/// a caller reads them: the elements to their end, then the envelope.
+async fn decode_with_envelope_chunked<E, T>(
+    path: impl Into<JsonPath>,
+    bytes: &[u8],
+    chunk_size: usize,
+    options: &DecodeOptions,
+) -> (Vec<Result<T, StreamError>>, Result<E, StreamError>)
+where
+    E: for<'de> Deserialize<'de> + 'static,
+    T: for<'de> Deserialize<'de> + 'static,
+{
+    let (elements, envelope) =
+        decode_json_array_with_envelope(chunked(bytes, chunk_size), path, options);
+    let elements = Box::pin(elements).collect().await;
+    (elements, envelope.await)
+}
+
+fn chunked(
+    bytes: &[u8],
+    chunk_size: usize,
+) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static {
+    let chunks: Vec<Result<Bytes, std::io::Error>> = bytes
+        .chunks(chunk_size)
+        .map(|c| Ok(Bytes::copy_from_slice(c)))
+        .collect();
+    futures::stream::iter(chunks)
 }
 
 /// The items decoded before the stream ended, and the kind of the error that ended it, if any.
@@ -600,4 +625,259 @@ async fn path_keys_match_escaped_keys_in_the_body() {
     let body = br#"{"caf\u00e9":{"a\"b":[1]}}"#;
     let results = decode_chunked::<u32, _>(&format, body, body.len()).await;
     assert_eq!(items_then_error(results), (vec![1], None));
+}
+
+/// The JSON of [`items`].
+const ITEMS_JSON: &str = r#"[{"id":1,"name":"one"},{"id":2,"name":"two"}]"#;
+
+/// What is left of the bodies below once their `items` array is cut out. Unknown fields are
+/// refused, so a key left behind by the cut fails to deserialise.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Summary {
+    total: u32,
+    next: String,
+}
+
+fn summary() -> Summary {
+    Summary {
+        total: 2,
+        next: "b".into(),
+    }
+}
+
+/// [`Response`] without its items.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResponseEnvelope {
+    status: String,
+    result: ListingEnvelope,
+    trace: Vec<u32>,
+}
+
+/// [`Listing`] without its items.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListingEnvelope {
+    total: u32,
+    next: String,
+}
+
+#[tokio::test]
+async fn the_envelope_is_the_body_without_the_arrays_member() {
+    let bodies = [
+        format!(r#"{{"total":2, "items" :{ITEMS_JSON} ,"next":"b"}}"#),
+        format!(r#"{{ "items":{ITEMS_JSON} ,"total":2,"next":"b"}}"#),
+        format!(r#"{{"total":2,"next":"b" , "items":{ITEMS_JSON} }}"#),
+    ];
+    for body in bodies {
+        for chunk_size in 1..=body.len() {
+            let (elements, envelope) = decode_with_envelope_chunked::<Summary, Item>(
+                "items",
+                body.as_bytes(),
+                chunk_size,
+                &DecodeOptions::new(),
+            )
+            .await;
+            assert_eq!(
+                (unwrap_all(elements), envelope.unwrap()),
+                (items(), summary()),
+                "{body} at chunk size {chunk_size}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_envelope_round_trips_through_a_nested_path() {
+    let path: JsonPath = ["result", "items"].into();
+    let format = JsonArrayStreamFormat::with_envelope(response(), path.clone());
+    let bytes = encode(&format, items()).await;
+    let expected = ResponseEnvelope {
+        status: "ok".into(),
+        result: ListingEnvelope {
+            total: 2,
+            next: "a]}b".into(),
+        },
+        trace: vec![1],
+    };
+
+    for chunk_size in 1..=bytes.len() {
+        let (elements, envelope) = decode_with_envelope_chunked::<ResponseEnvelope, Item>(
+            path.clone(),
+            &bytes,
+            chunk_size,
+            &DecodeOptions::new(),
+        )
+        .await;
+        assert_eq!(unwrap_all(elements), items(), "chunk size {chunk_size}");
+        assert_eq!(envelope.unwrap(), expected, "chunk size {chunk_size}");
+    }
+}
+
+/// Objects on the way to the array stay in the envelope, empty if the array was all they held.
+#[tokio::test]
+async fn an_array_that_was_the_only_member_leaves_an_empty_object() {
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Nothing {}
+
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Wrapped {
+        result: Nothing,
+        total: u32,
+    }
+
+    let body = br#"{"items":[1,2]}"#;
+    for chunk_size in 1..=body.len() {
+        let (elements, envelope) = decode_with_envelope_chunked::<Nothing, u32>(
+            "items",
+            body,
+            chunk_size,
+            &DecodeOptions::new(),
+        )
+        .await;
+        assert_eq!(
+            (unwrap_all(elements), envelope.unwrap()),
+            (vec![1, 2], Nothing {}),
+            "failed at chunk size {chunk_size}"
+        );
+    }
+
+    let body = br#"{"result":{"items":[1,2]},"total":2}"#;
+    for chunk_size in 1..=body.len() {
+        let (elements, envelope) = decode_with_envelope_chunked::<Wrapped, u32>(
+            ["result", "items"],
+            body,
+            chunk_size,
+            &DecodeOptions::new(),
+        )
+        .await;
+        assert_eq!(
+            (unwrap_all(elements), envelope.unwrap()),
+            (
+                vec![1, 2],
+                Wrapped {
+                    result: Nothing {},
+                    total: 2
+                }
+            ),
+            "failed at chunk size {chunk_size}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_element_that_does_not_deserialise_leaves_the_envelope_intact() {
+    let body = br#"{"total":2,"items":[1,"x",3],"next":"b"}"#;
+    for chunk_size in 1..=body.len() {
+        let (elements, envelope) = decode_with_envelope_chunked::<Summary, u32>(
+            "items",
+            body,
+            chunk_size,
+            &DecodeOptions::new(),
+        )
+        .await;
+        let kinds: Vec<_> = elements
+            .iter()
+            .map(|element| element.as_ref().map_err(StreamError::kind))
+            .collect();
+        assert_eq!(
+            kinds,
+            [Ok(&1), Err(StreamErrorKind::CodecError), Ok(&3)],
+            "chunk size {chunk_size}"
+        );
+        assert_eq!(envelope.unwrap(), summary(), "chunk size {chunk_size}");
+    }
+}
+
+#[tokio::test]
+async fn the_envelope_counts_against_max_obj_len_like_an_element() {
+    let options = DecodeOptions::new().max_obj_len(64);
+
+    let next = "x".repeat(20);
+    let fits = format!(r#"{{"total":2,"items":{ITEMS_JSON},"next":"{next}"}}"#);
+    let (elements, envelope) =
+        decode_with_envelope_chunked::<Summary, Item>("items", fits.as_bytes(), 8, &options).await;
+    assert_eq!(
+        (unwrap_all(elements), envelope.unwrap()),
+        (items(), Summary { total: 2, next })
+    );
+
+    let next = "x".repeat(64);
+    let too_long = format!(r#"{{"total":2,"next":"{next}","items":{ITEMS_JSON}}}"#);
+    let (elements, envelope) =
+        decode_with_envelope_chunked::<Summary, Item>("items", too_long.as_bytes(), 8, &options)
+            .await;
+    assert_eq!(
+        items_then_error(elements),
+        (vec![], Some(StreamErrorKind::MaxLenReachedError))
+    );
+    assert_eq!(envelope.unwrap_err().kind(), StreamErrorKind::CodecError);
+}
+
+/// The caller reads the stream's error and then the envelope while still holding the stream.
+#[tokio::test]
+async fn an_error_ending_the_stream_fails_the_envelope_without_dropping_it() {
+    let body = format!(r#"{{"total":2,"items":{ITEMS_JSON}}}"#);
+    let (elements, envelope) = decode_json_array_with_envelope::<Summary, Item, _>(
+        chunked(body.as_bytes(), 8),
+        "items",
+        &DecodeOptions::new().max_obj_len(8),
+    );
+    let mut elements = Box::pin(elements);
+    while elements.next().await.is_some_and(|element| element.is_ok()) {}
+
+    assert_eq!(
+        envelope.await.unwrap_err().kind(),
+        StreamErrorKind::CodecError
+    );
+}
+
+#[tokio::test]
+async fn dropping_the_elements_before_their_end_fails_the_envelope() {
+    let body = format!(r#"{{"total":2,"items":{ITEMS_JSON},"next":"b"}}"#);
+    let (elements, envelope) = decode_json_array_with_envelope::<Summary, Item, _>(
+        chunked(body.as_bytes(), 8),
+        "items",
+        &DecodeOptions::new(),
+    );
+    let mut elements = Box::pin(elements);
+
+    assert_eq!(elements.next().await.unwrap().unwrap(), items().remove(0));
+    drop(elements);
+    assert_eq!(
+        envelope.await.unwrap_err().kind(),
+        StreamErrorKind::CodecError
+    );
+}
+
+#[tokio::test]
+async fn a_truncated_body_fails_the_elements_and_the_envelope() {
+    let bodies: [(&str, Vec<u32>); 2] = [
+        (r#"{"total":2,"items":[1,2"#, vec![1]),
+        (r#"{"total":2,"items":[1,2],"next":"#, vec![1, 2]),
+    ];
+    for (body, decoded) in bodies {
+        for chunk_size in 1..=body.len() {
+            let (elements, envelope) = decode_with_envelope_chunked::<Summary, u32>(
+                "items",
+                body.as_bytes(),
+                chunk_size,
+                &DecodeOptions::new(),
+            )
+            .await;
+            assert_eq!(
+                items_then_error(elements),
+                (decoded.clone(), Some(StreamErrorKind::CodecError)),
+                "{body} at chunk size {chunk_size}"
+            );
+            assert_eq!(
+                envelope.unwrap_err().kind(),
+                StreamErrorKind::CodecError,
+                "{body} at chunk size {chunk_size}"
+            );
+        }
+    }
 }
