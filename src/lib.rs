@@ -94,6 +94,7 @@ cfg_csv! {
 cfg_json! {
     pub use json_formats::{
         JsonArrayEncoder, JsonArrayStreamFormat, JsonNewLineEncoder, JsonNewLineStreamFormat,
+        JsonParser,
     };
     pub use json_array_codec::{decode_json_array_with_envelope, JsonArrayCodec};
     pub use json_nl_codec::JsonNewLineCodec;

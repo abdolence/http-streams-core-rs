@@ -12,7 +12,7 @@
 //! and the reason this crate does not implement that trait.
 
 use crate::error::StreamError;
-use bytes::{Bytes, BytesMut};
+use bytes::BytesMut;
 use mime::Mime;
 
 /// Identity and content-type negotiation, shared by both directions.
@@ -93,21 +93,15 @@ pub trait FrameParser<F, T> {
     fn parse(&self, frame: F) -> Result<T, StreamError>;
 }
 
-/// Yields frames unchanged, for formats whose framer already produces items.
+/// Yields frames unchanged, for formats whose frames are their items.
 ///
-/// Used by the JSON formats, whose framers deserialise as they frame, and by the bytes format,
-/// whose frames are its items.
+/// Used by the bytes format, and by Arrow, which cannot frame a batch without reading it: its
+/// decoder needs the schema and dictionaries that came before.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IdentityParser;
 
-impl<T> FrameParser<Result<T, StreamError>, T> for IdentityParser {
-    fn parse(&self, frame: Result<T, StreamError>) -> Result<T, StreamError> {
-        frame
-    }
-}
-
-impl FrameParser<Bytes, Bytes> for IdentityParser {
-    fn parse(&self, frame: Bytes) -> Result<Bytes, StreamError> {
+impl<F> FrameParser<F, F> for IdentityParser {
+    fn parse(&self, frame: F) -> Result<F, StreamError> {
         Ok(frame)
     }
 }
@@ -116,8 +110,9 @@ impl FrameParser<Bytes, Bytes> for IdentityParser {
 pub trait StreamFormatDecode<T>: StreamFormat {
     /// One framed record, before deserialisation.
     ///
-    /// Formats that can separate the two use a type independent of `T`, such as `csv::ByteRecord`,
-    /// say. Formats that cannot use `Result<T, StreamError>` and an [`IdentityParser`].
+    /// A type independent of `T`, such as [`Bytes`](bytes::Bytes) or `csv::ByteRecord`. A
+    /// format whose framer cannot stop short of the item yields the item itself, with an
+    /// [`IdentityParser`].
     type Frame;
 
     /// Splits the body into records.

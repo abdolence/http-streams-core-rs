@@ -8,6 +8,9 @@ use bytes::{Buf, BytesMut};
 /// A [`Decoder`](tokio_util::codec::Decoder) that yields one [`RecordBatch`] per IPC message.
 ///
 /// The schema is read from the stream, so nothing needs to be configured to decode one.
+///
+/// Every error ends the stream: the decoder carries dictionary state across the whole stream,
+/// so a message it could not read leaves it unable to interpret the ones after it.
 #[derive(Debug)]
 pub struct ArrowIpcCodec {
     max_length: usize,
@@ -27,9 +30,7 @@ impl ArrowIpcCodec {
 }
 
 impl tokio_util::codec::Decoder for ArrowIpcCodec {
-    /// Always `Ok(_)`: the decoder carries dictionary state across the whole stream, so a
-    /// message it could not read leaves it unable to interpret the ones after it.
-    type Item = Result<RecordBatch, StreamError>;
+    type Item = RecordBatch;
     type Error = StreamError;
 
     fn decode(&mut self, buf: &mut BytesMut) -> Result<Option<Self::Item>, StreamError> {
@@ -62,7 +63,7 @@ impl tokio_util::codec::Decoder for ArrowIpcCodec {
         }
 
         buf.advance(obj_bytes_len - buffer.len());
-        Ok(maybe_record.map(Ok))
+        Ok(maybe_record)
     }
 
     fn decode_eof(&mut self, buf: &mut BytesMut) -> Result<Option<Self::Item>, StreamError> {

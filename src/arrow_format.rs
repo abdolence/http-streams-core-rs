@@ -153,7 +153,7 @@ impl StreamFormatEncode<RecordBatch> for ArrowRecordBatchIpcStreamFormat {
 }
 
 impl StreamFormatDecode<RecordBatch> for ArrowRecordBatchIpcStreamFormat {
-    type Frame = Result<RecordBatch, StreamError>;
+    type Frame = RecordBatch;
     type Framer = ArrowIpcCodec;
     type Parser = IdentityParser;
 

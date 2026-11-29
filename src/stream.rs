@@ -132,8 +132,7 @@ where
 /// deserialisation error it continues with the next record.
 ///
 /// Note what is *not* required: `T: 'b`. Neither the framer nor the parser mentions `T` in its
-/// own type for formats that can separate the two, so callers are not forced to add an
-/// outlives bound to their public signatures.
+/// own type, so callers are not forced to add an outlives bound to their public signatures.
 pub fn decode_stream<'b, S, F, D, P, T>(
     stream: S,
     framer: D,
