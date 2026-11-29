@@ -8,7 +8,6 @@ use crate::format::{
 };
 use arrow::array::RecordBatch;
 use arrow::datatypes::{Schema, SchemaRef};
-use arrow::error::ArrowError;
 use arrow::ipc::writer::{
     write_message, DictionaryTracker, IpcDataGenerator, IpcWriteContext, IpcWriteOptions,
 };
@@ -76,14 +75,11 @@ impl StreamFormat for ArrowRecordBatchIpcStreamFormat {
     }
 }
 
-fn arrow_error(err: ArrowError) -> StreamError {
-    StreamError::codec(err)
-}
-
 /// Per-stream state for [`ArrowRecordBatchIpcStreamFormat`].
 ///
 /// Genuinely stateful, unlike every other format here: the dictionary tracker spans the whole
 /// stream, so batches cannot be encoded independently of one another.
+#[derive(Debug)]
 pub struct ArrowIpcEncoder {
     schema: SchemaRef,
     options: IpcWriteOptions,
@@ -108,7 +104,7 @@ impl ItemEncoder<RecordBatch> for ArrowIpcEncoder {
                 &mut self.dictionary_tracker,
                 &self.options,
             );
-            write_message(&mut writer, encoded, &self.options).map_err(arrow_error)?;
+            write_message(&mut writer, encoded, &self.options).map_err(StreamError::codec)?;
         }
 
         let (encoded_dictionaries, encoded_message) = self
@@ -119,13 +115,13 @@ impl ItemEncoder<RecordBatch> for ArrowIpcEncoder {
                 &self.options,
                 &mut self.write_context,
             )
-            .map_err(arrow_error)?;
+            .map_err(StreamError::codec)?;
 
         for encoded_dictionary in encoded_dictionaries {
-            write_message(&mut writer, encoded_dictionary, &self.options).map_err(arrow_error)?;
+            write_message(&mut writer, encoded_dictionary, &self.options).map_err(StreamError::codec)?;
         }
 
-        write_message(&mut writer, encoded_message, &self.options).map_err(arrow_error)?;
+        write_message(&mut writer, encoded_message, &self.options).map_err(StreamError::codec)?;
         writer.flush().map_err(StreamError::codec)
     }
 

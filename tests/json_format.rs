@@ -378,21 +378,8 @@ async fn a_syntax_error_in_an_element_ends_the_stream() {
     }
 }
 
-/// A stray `}` at the top level used to underflow the nesting counter: a panic in debug, and
-/// in release a wrap to `usize::MAX` that silently corrupted framing for the rest of the body.
-/// Malformed input is untrusted input, so this has to be an error rather than either.
-#[tokio::test]
-async fn a_stray_closing_brace_is_an_error_not_a_panic() {
-    let format = JsonArrayStreamFormat::new();
-    let results: Vec<Result<u32, StreamError>> = decode_chunked(&format, b"[1, }, 2]", 9).await;
-
-    assert!(
-        results.iter().any(|r| r.is_err()),
-        "a stray closing brace must be reported: {results:?}"
-    );
-}
-
-/// The same byte arriving on its own, so the guard is exercised at a chunk boundary too.
+/// A stray `}` at the top level is an error at every chunk boundary, never a panic or a
+/// nesting count that wraps and corrupts the framing of the rest of the body.
 #[tokio::test]
 async fn a_stray_closing_brace_is_an_error_at_every_boundary() {
     let format = JsonArrayStreamFormat::new();

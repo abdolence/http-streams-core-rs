@@ -65,11 +65,8 @@ where
     T: prost::Message,
 {
     fn encode(&mut self, item: &T, _index: u64, buf: &mut BytesMut) -> Result<(), StreamError> {
-        let encoded = item.encode_to_vec();
-        let mut frame = Vec::with_capacity(encoded.len() + 10);
-        prost::encoding::encode_varint(encoded.len() as u64, &mut frame);
-        frame.extend(encoded);
-        buf.extend_from_slice(&frame);
+        item.encode_length_delimited(buf)
+            .map_err(StreamError::codec)?;
         Ok(())
     }
 }
