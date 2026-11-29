@@ -27,7 +27,8 @@
 //!
 //! **Note:** the `default` features do not include any formats.
 //!
-//! - `json`: JSON array and JSON Lines (JSONL)
+//! - `json`: JSON array, as the whole body or at a path of object keys inside it, and JSON Lines
+//!   (JSONL)
 //! - `csv`: CSV
 //! - `protobuf`: length-prefixed Protobuf
 //! - `arrow`: Apache Arrow IPC
@@ -114,11 +115,12 @@ cfg_json! {
     mod json_array_codec;
     mod json_formats;
     mod json_nl_codec;
+    mod json_path_cursor;
 }
 
 pub use buffer::{buffer_bytes, buffer_ready_items};
 pub use content_type::ContentType;
-pub use envelope::StreamFormatEnvelope;
+pub use envelope::{EmptyJsonPathError, JsonPath, StreamFormatEnvelope};
 pub use error::{StreamError, StreamErrorKind};
 pub use format::{
     DecodeOptions, DefaultFormat, FrameParser, IdentityParser, ItemEncoder, StreamFormat,

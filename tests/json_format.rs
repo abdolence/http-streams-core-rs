@@ -8,13 +8,15 @@
 //! become a dependency cycle once it depends on this crate. The direct comparison against the
 //! published `axum-streams` output lives in `reqwest-streams`, which already dev-depends on it.
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
 use http_streams_core::format::{DecodeOptions, StreamFormatDecode, StreamFormatEncode};
 use http_streams_core::{
-    decode_stream, encode_stream, JsonArrayStreamFormat, JsonNewLineStreamFormat, StreamError,
+    decode_stream, encode_stream, ItemEncoder, JsonArrayCodec, JsonArrayStreamFormat,
+    JsonNewLineStreamFormat, JsonPath, StreamError, StreamErrorKind,
 };
 use serde::{Deserialize, Serialize};
+use tokio_util::codec::Decoder;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Item {
@@ -42,6 +44,54 @@ struct Meta {
 
 #[derive(Serialize)]
 struct Empty {}
+
+#[derive(Serialize)]
+struct Page {
+    number: u32,
+}
+
+#[derive(Serialize)]
+struct PageResult {
+    page: Page,
+}
+
+#[derive(Serialize)]
+struct Report {
+    total: u32,
+    result: PageResult,
+}
+
+/// Field order is deliberately not alphabetical, so a splice that sorted keys would show.
+#[derive(Serialize)]
+struct Listing {
+    total: u32,
+    items: Option<Vec<Item>>,
+    next: &'static str,
+}
+
+#[derive(Serialize)]
+struct Response {
+    status: &'static str,
+    result: Listing,
+    trace: Vec<u32>,
+}
+
+fn response() -> Response {
+    Response {
+        status: "ok",
+        result: Listing {
+            total: 2,
+            items: None,
+            next: "a]}b",
+        },
+        trace: vec![1],
+    }
+}
+
+#[derive(Serialize)]
+struct NoResult {
+    result: Option<Page>,
+}
 
 async fn encode<T, F>(format: &F, items: Vec<T>) -> Vec<u8>
 where
@@ -71,16 +121,43 @@ where
     F::Parser: 'static,
     T: Send + 'static,
 {
+    decode_chunked_with(format, bytes, chunk_size, &DecodeOptions::new()).await
+}
+
+async fn decode_chunked_with<T, F>(
+    format: &F,
+    bytes: &[u8],
+    chunk_size: usize,
+    options: &DecodeOptions,
+) -> Vec<Result<T, StreamError>>
+where
+    F: StreamFormatDecode<T>,
+    F::Framer: 'static,
+    F::Parser: 'static,
+    T: Send + 'static,
+{
     let chunks: Vec<Result<Bytes, std::io::Error>> = bytes
         .chunks(chunk_size)
         .map(|c| Ok(Bytes::copy_from_slice(c)))
         .collect();
     let source = futures::stream::iter(chunks);
-    let framer = format.framer(&DecodeOptions::new());
+    let framer = format.framer(options);
     let parser = format.parser();
-    Box::pin(decode_stream(source, framer, parser, &DecodeOptions::new()))
+    Box::pin(decode_stream(source, framer, parser, options))
         .collect()
         .await
+}
+
+/// The items decoded before the stream ended, and the kind of the error that ended it, if any.
+fn items_then_error<T>(results: Vec<Result<T, StreamError>>) -> (Vec<T>, Option<StreamErrorKind>) {
+    let mut items = Vec::new();
+    for result in results {
+        match result {
+            Ok(item) => items.push(item),
+            Err(err) => return (items, Some(err.kind())),
+        }
+    }
+    (items, None)
 }
 
 fn unwrap_all<T>(results: Vec<Result<T, StreamError>>) -> Vec<T> {
@@ -285,4 +362,204 @@ async fn a_stray_closing_brace_is_an_error_at_every_boundary() {
             "failed at chunk size {chunk_size}"
         );
     }
+}
+
+/// Whitespace may surround the array; anything else, a trailing comma, or a body that stops
+/// before the array closes is an error rather than a silently shorter stream.
+#[tokio::test]
+async fn a_bare_array_must_be_the_whole_body() {
+    let format = JsonArrayStreamFormat::new();
+
+    let padded = b" \n[1, 2]\r\n ";
+    for chunk_size in 1..=padded.len() {
+        let results = decode_chunked::<u32, _>(&format, padded, chunk_size).await;
+        assert_eq!(
+            items_then_error(results),
+            (vec![1, 2], None),
+            "failed at chunk size {chunk_size}"
+        );
+    }
+
+    let malformed: [&[u8]; 5] = [b"x[1,2]", b"[1,2,]", b"[1,2] x", b"[1,2", b""];
+    for body in malformed {
+        for chunk_size in 1..=body.len().max(1) {
+            let results = decode_chunked::<u32, _>(&format, body, chunk_size).await;
+            assert_eq!(
+                items_then_error(results).1,
+                Some(StreamErrorKind::CodecError),
+                "{} at chunk size {chunk_size}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_nested_field_is_appended_to_its_parent_object() {
+    let report = Report {
+        total: 2,
+        result: PageResult {
+            page: Page { number: 1 },
+        },
+    };
+    let format = JsonArrayStreamFormat::with_envelope(
+        report,
+        JsonPath::new(["result", "page", "items"]).unwrap(),
+    );
+    let bytes = encode(&format, items()).await;
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"total":2,"result":{"page":{"number":1,"items":[{"id":1,"name":"one"},{"id":2,"name":"two"}]}}}"#
+    );
+}
+
+#[tokio::test]
+async fn missing_objects_on_the_path_are_created() {
+    let format = JsonArrayStreamFormat::with_envelope(
+        Meta { total: 2 },
+        JsonPath::new(["result", "page", "items"]).unwrap(),
+    );
+    let bytes = encode(&format, items()).await;
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"total":2,"result":{"page":{"items":[{"id":1,"name":"one"},{"id":2,"name":"two"}]}}}"#
+    );
+}
+
+#[tokio::test]
+async fn a_field_already_in_the_envelope_is_replaced_in_place() {
+    let format = JsonArrayStreamFormat::with_envelope(
+        response(),
+        JsonPath::new(["result", "items"]).unwrap(),
+    );
+    let bytes = encode(&format, items()).await;
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"status":"ok","result":{"total":2,"items":[{"id":1,"name":"one"},{"id":2,"name":"two"}],"next":"a]}b"},"trace":[1]}"#
+    );
+}
+
+#[tokio::test]
+async fn at_path_encodes_only_the_objects_around_the_array() {
+    let format = JsonArrayStreamFormat::at_path(JsonPath::new(["result", "items"]).unwrap());
+    let bytes = encode(&format, items()).await;
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        r#"{"result":{"items":[{"id":1,"name":"one"},{"id":2,"name":"two"}]}}"#
+    );
+}
+
+/// `null` is what an `Option` field serialises to when it is `None`, the likeliest way for a
+/// path to run into something that is not an object.
+#[tokio::test]
+async fn a_non_object_on_the_path_fails_before_any_byte_is_written() {
+    let format = JsonArrayStreamFormat::with_envelope(
+        NoResult { result: None },
+        JsonPath::new(["result", "items"]).unwrap(),
+    );
+    let mut encoder = StreamFormatEncode::<Item>::encoder(&format);
+    let mut buf = BytesMut::new();
+
+    let err = ItemEncoder::<Item>::prologue(&mut encoder, &mut buf).unwrap_err();
+    assert_eq!(err.kind(), StreamErrorKind::CodecError);
+    assert!(buf.is_empty());
+}
+
+#[tokio::test]
+async fn a_nested_array_round_trips_at_every_chunk_boundary() {
+    let format = JsonArrayStreamFormat::with_envelope(
+        response(),
+        JsonPath::new(["result", "items"]).unwrap(),
+    );
+    let bytes = encode(&format, items()).await;
+
+    for chunk_size in 1..=bytes.len() {
+        let decoded: Vec<Item> = unwrap_all(decode_chunked(&format, &bytes, chunk_size).await);
+        assert_eq!(decoded, items(), "failed at chunk size {chunk_size}");
+    }
+}
+
+#[tokio::test]
+async fn max_obj_len_limits_array_elements_only() {
+    let options = DecodeOptions::new().max_obj_len(64);
+    let format = JsonArrayStreamFormat::at_path("items");
+
+    let meta = "x".repeat(2 * 1024 * 1024);
+    let body = format!(r#"{{"meta":"{meta}","items":[{{"id":1,"name":"one"}}]}}"#);
+    let results = decode_chunked_with(&format, body.as_bytes(), 8 * 1024, &options).await;
+    assert_eq!(items_then_error(results), (vec![items().remove(0)], None));
+
+    let long_name = "x".repeat(64);
+    let body = format!(r#"{{"items":[{{"id":1,"name":"{long_name}"}}]}}"#);
+    let results = decode_chunked_with::<Item, _>(&format, body.as_bytes(), 8, &options).await;
+    assert_eq!(
+        items_then_error(results).1,
+        Some(StreamErrorKind::MaxLenReachedError)
+    );
+}
+
+#[test]
+fn skipped_bytes_leave_the_buffer() {
+    let mut codec = JsonArrayCodec::<Item>::at_path_with_max_length("items".into(), 64);
+    let mut buf = BytesMut::from(format!(r#"{{"meta":{{"text":"{}"#, "x".repeat(4096)).as_str());
+
+    assert!(codec.decode(&mut buf).unwrap().is_none());
+    assert!(buf.is_empty());
+}
+
+#[tokio::test]
+async fn a_body_without_an_array_at_the_path_is_an_error() {
+    let format = JsonArrayStreamFormat::at_path(JsonPath::new(["result", "items"]).unwrap());
+    let bodies = [
+        r#"{"result":{"other":[1]}}"#,
+        r#"{"result":{"other":"#,
+        r#"{"result":{"items":{"id":1}}}"#,
+        r#"{"result":null}"#,
+        "[1]",
+    ];
+    for body in bodies {
+        let results = decode_chunked::<u32, _>(&format, body.as_bytes(), body.len()).await;
+        assert_eq!(
+            items_then_error(results),
+            (vec![], Some(StreamErrorKind::CodecError)),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bad_json_after_the_array_is_reported_after_its_elements() {
+    let format = JsonArrayStreamFormat::at_path("items");
+    for body in [
+        r#"{"items":[1,2]}x"#,
+        r#"{"items":[1,2],"after":tru}"#,
+        r#"{"items":[1,2]"#,
+    ] {
+        let results = decode_chunked::<u32, _>(&format, body.as_bytes(), body.len()).await;
+        assert_eq!(
+            items_then_error(results),
+            (vec![1, 2], Some(StreamErrorKind::CodecError)),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn brackets_and_quotes_inside_skipped_strings_are_not_structure() {
+    let format = JsonArrayStreamFormat::at_path("items");
+    let body =
+        br#"{"we[ird{":{"k\"}]":"v\\\"]}","n":[{"[":"{"}]},"items":["a\"]","b"],"tail":{"}":"]"}}"#;
+
+    for chunk_size in 1..=body.len() {
+        let decoded: Vec<String> = unwrap_all(decode_chunked(&format, body, chunk_size).await);
+        assert_eq!(decoded, ["a\"]", "b"], "failed at chunk size {chunk_size}");
+    }
+}
+
+#[tokio::test]
+async fn path_keys_match_escaped_keys_in_the_body() {
+    let format = JsonArrayStreamFormat::at_path(JsonPath::new(["café", "a\"b"]).unwrap());
+    let body = br#"{"caf\u00e9":{"a\"b":[1]}}"#;
+    let results = decode_chunked::<u32, _>(&format, body, body.len()).await;
+    assert_eq!(items_then_error(results), (vec![1], None));
 }
