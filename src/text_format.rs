@@ -1,35 +1,55 @@
-//! Raw UTF-8 text. Encode only.
-//!
-//! There is no decoder and there cannot be one. The framing writes each string's bytes with no
-//! delimiter at all, so `["ab", "c"]` and `["a", "bc"]` produce identical bytes and splitting
-//! them back into the original items is not merely unimplemented but impossible. Offering a
-//! decoder that handed back HTTP chunk boundaries as though they were items would make `text`
-//! the one format whose round trip silently lies.
-//!
-//! If a raw byte stream is what is wanted, take the body as bytes directly rather than through
-//! this format.
+//! UTF-8 text, optionally delimited, both directions.
 
+use crate::bytes_format::{BytesEncoder, BytesStreamFormat, EmptyDelimiterError};
+use crate::bytes_frame_codec::{BytesFrameCodec, CutAt};
 use crate::content_type::ContentType;
 use crate::error::StreamError;
-use crate::format::{DefaultFormat, ItemEncoder, StreamFormat, StreamFormatEncode};
-use bytes::BytesMut;
+use crate::format::{
+    DecodeOptions, DefaultFormat, FrameParser, StreamFormat, StreamFormatDecode, StreamFormatEncode,
+};
+use bytes::Bytes;
 
 const TEXT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
-/// Raw UTF-8 text, undelimited.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TextStreamFormat;
+/// UTF-8 text, optionally split into items on a delimiter.
+///
+/// Framed as [`BytesStreamFormat`] is: see there for the delimiter, its two modes and the frame
+/// length limit. With no delimiter, the default, items are written with nothing between them.
+///
+/// Two things differ from bytes:
+///
+/// - a frame cut at the length limit ends after the last whole character, so it may be up to
+///   three bytes short of the limit, and the rest of the character opens the next frame;
+/// - a frame that is not valid UTF-8 is yielded as a [`StreamErrorKind::CodecError`] item, and
+///   decoding continues with the next frame.
+///
+/// [`StreamErrorKind::CodecError`]: crate::StreamErrorKind::CodecError
+#[derive(Debug, Clone, Default)]
+pub struct TextStreamFormat(BytesStreamFormat);
 
 impl TextStreamFormat {
-    /// A raw text format.
+    /// Text with no delimiter.
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// Writes `delimiter` after every item, and splits on it when decoding.
+    ///
+    /// The delimiter is text too, so in valid UTF-8 it can only ever match on a character
+    /// boundary.
+    pub fn with_delimiter(self, delimiter: impl Into<String>) -> Result<Self, EmptyDelimiterError> {
+        Ok(Self(self.0.with_delimiter(delimiter.into())?))
+    }
+
+    /// Writes `separator` between items, and splits on it when decoding.
+    pub fn with_separator(self, separator: impl Into<String>) -> Result<Self, EmptyDelimiterError> {
+        Ok(Self(self.0.with_separator(separator.into())?))
     }
 }
 
 impl DefaultFormat for TextStreamFormat {
     fn default_format() -> Self {
-        Self
+        Self::default()
     }
 }
 
@@ -47,21 +67,36 @@ impl StreamFormat for TextStreamFormat {
     }
 }
 
-/// Per-stream state for [`TextStreamFormat`]. There is none.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TextEncoder;
+impl StreamFormatEncode<String> for TextStreamFormat {
+    type Encoder = BytesEncoder;
 
-impl ItemEncoder<String> for TextEncoder {
-    fn encode(&mut self, item: &String, _index: u64, buf: &mut BytesMut) -> Result<(), StreamError> {
-        buf.extend_from_slice(item.as_bytes());
-        Ok(())
+    fn encoder(&self) -> Self::Encoder {
+        StreamFormatEncode::<String>::encoder(&self.0)
     }
 }
 
-impl StreamFormatEncode<String> for TextStreamFormat {
-    type Encoder = TextEncoder;
+/// Checks that one framed record is UTF-8 and makes it a `String`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TextParser;
 
-    fn encoder(&self) -> Self::Encoder {
-        TextEncoder
+impl FrameParser<Bytes, String> for TextParser {
+    fn parse(&self, frame: Bytes) -> Result<String, StreamError> {
+        std::str::from_utf8(&frame)
+            .map(str::to_owned)
+            .map_err(StreamError::codec)
+    }
+}
+
+impl StreamFormatDecode<String> for TextStreamFormat {
+    type Frame = Bytes;
+    type Framer = BytesFrameCodec;
+    type Parser = TextParser;
+
+    fn framer(&self, options: &DecodeOptions) -> Self::Framer {
+        self.0.frame_codec(options, CutAt::CharBoundary)
+    }
+
+    fn parser(&self) -> Self::Parser {
+        TextParser
     }
 }

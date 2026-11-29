@@ -1,4 +1,4 @@
-//! Framing and round-trip tests for the binary formats, plus the text encoder.
+//! Framing and round-trip tests for the binary formats.
 
 use bytes::Bytes;
 use futures::StreamExt;
@@ -274,33 +274,5 @@ mod arrow_ipc {
             format.accepts_content_type(&ContentType::parse("application/vnd.apache.arrow.stream"))
         );
         assert!(!format.accepts_content_type(&ContentType::parse("application/json")));
-    }
-}
-
-#[cfg(feature = "text")]
-mod text {
-    use super::*;
-    use http_streams_core::TextStreamFormat;
-
-    /// The framing that makes decoding impossible: no delimiter, so these two inputs are
-    /// indistinguishable on the wire. This test documents that, rather than working around it.
-    #[tokio::test]
-    async fn writes_raw_bytes_with_no_delimiter() {
-        let a = encode(
-            &TextStreamFormat::new(),
-            vec!["ab".to_string(), "c".to_string()],
-        )
-        .await;
-        let b = encode(
-            &TextStreamFormat::new(),
-            vec!["a".to_string(), "bc".to_string()],
-        )
-        .await;
-
-        assert_eq!(String::from_utf8(a.clone()).unwrap(), "abc");
-        assert_eq!(
-            a, b,
-            "different item boundaries produce identical bytes, which is why there is no decoder"
-        );
     }
 }

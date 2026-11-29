@@ -13,7 +13,7 @@
 
 use crate::content_type::ContentType;
 use crate::error::StreamError;
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 
 /// Identity and content-type negotiation, shared by both directions.
 pub trait StreamFormat {
@@ -87,13 +87,20 @@ pub trait FrameParser<F, T> {
 /// Yields frames unchanged, for formats whose framer already produces items.
 ///
 /// Used by every format whose framing cannot be separated from deserialisation. A JSON array
-/// element is not self-delimiting, so finding its end and parsing it are one operation.
+/// element is not self-delimiting, so finding its end and parsing it are one operation. Also
+/// used by the bytes format, whose frames are its items.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IdentityParser;
 
 impl<T> FrameParser<Result<T, StreamError>, T> for IdentityParser {
     fn parse(&self, frame: Result<T, StreamError>) -> Result<T, StreamError> {
         frame
+    }
+}
+
+impl FrameParser<Bytes, Bytes> for IdentityParser {
+    fn parse(&self, frame: Bytes) -> Result<Bytes, StreamError> {
+        Ok(frame)
     }
 }
 

@@ -11,7 +11,7 @@ license = "Apache-2.0"
 name = "http-streams-core"
 readme = "README.md"
 include = ["Cargo.toml", "src/**/*.rs", "README.md", "LICENSE"]
-version = "0.3.0"
+version = "0.4.0"
 
 [badges]
 maintenance = { status = "actively-developed" }
@@ -32,6 +32,8 @@ csv = { version = "1.3", optional = true }
 csv-core = { version = "0.1", optional = true }
 prost = { version = "0.14", optional = true }
 arrow = { version = "60", features = ["ipc"], optional = true }
+# Already in the tree through `futures-util`; `memmem` finds a multi-byte delimiter.
+memchr = { version = "2", optional = true }
 # 0.1.30 for `enabled!`
 tracing = { version = "0.1.30", optional = true, default-features = false, features = ["std"] }
 
@@ -41,7 +43,8 @@ json = ["dep:serde", "dep:serde_json"]
 csv = ["dep:csv", "dep:csv-core", "dep:serde"]
 protobuf = ["dep:prost"]
 arrow = ["dep:arrow"]
-text = []
+bytes = ["dep:memchr"]
+text = ["bytes"]
 tracing = ["dep:tracing"]
 
 [dev-dependencies]

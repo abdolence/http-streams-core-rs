@@ -31,16 +31,33 @@
 //! - `csv`: CSV
 //! - `protobuf`: length-prefixed Protobuf
 //! - `arrow`: Apache Arrow IPC
-//! - `text`: raw UTF-8 text (encode only, see below)
+//! - `bytes`: raw bytes, optionally delimited
+//! - `text`: UTF-8 text, optionally delimited; enables `bytes`
 //! - `tracing`: report progress and errors through [tracing]
 //!
-//! # Directionality
+//! Every format both encodes and decodes.
 //!
-//! Every format can encode. All but `text` can decode: text framing writes raw bytes with no
-//! delimiter, so `["ab", "c"]` and `["a", "bc"]` are byte-identical on the wire and splitting
-//! them back into items is not merely unimplemented but impossible.
+//! # Bytes and text
+//!
+//! `BytesStreamFormat` and `TextStreamFormat` frame their items with an optional delimiter. Text
+//! is the same framing over `String` items, with a UTF-8 check on the way in. Neither has a
+//! delimiter by default, so items are written back to back.
+//!
+//! - `with_delimiter` writes the delimiter after every item: `a\nb\n`.
+//! - `with_separator` writes it between items: `a\nb`.
+//!
+//! The decoder reads either shape. It splits the body on the delimiter, strips it, and yields
+//! the bytes after the last one as the last item. Items are not escaped, so an item that holds
+//! the delimiter decodes as two.
+//!
+//! [`DecodeOptions::max_obj_len`] limits the length of each frame. When no delimiter arrives
+//! within it, the bytes so far are yielded as one item and decoding continues; this is not an
+//! error. A text frame cut this way ends on the last whole character. With no delimiter, every
+//! frame is exactly `max_obj_len` bytes except the last, so with the default limit the whole
+//! body is one item.
 //!
 //! [tracing]: https://docs.rs/tracing
+//! [`DecodeOptions::max_obj_len`]: format::DecodeOptions::max_obj_len
 
 #[macro_use]
 mod macros;
@@ -67,8 +84,15 @@ cfg_protobuf! {
     mod protobuf_len_codec;
 }
 
+cfg_bytes! {
+    pub use bytes_format::{BytesEncoder, BytesStreamFormat, EmptyDelimiterError};
+    pub use bytes_frame_codec::BytesFrameCodec;
+    mod bytes_format;
+    mod bytes_frame_codec;
+}
+
 cfg_text! {
-    pub use text_format::{TextEncoder, TextStreamFormat};
+    pub use text_format::{TextParser, TextStreamFormat};
     mod text_format;
 }
 
