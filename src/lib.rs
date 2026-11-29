@@ -40,32 +40,18 @@
 //!
 //! # Bytes and text
 //!
-//! `BytesStreamFormat` and `TextStreamFormat` frame their items with an optional delimiter. Text
-//! is the same framing over `String` items, with a UTF-8 check on the way in. Neither has a
-//! delimiter by default, so items are written back to back.
-//!
-//! - `with_delimiter` writes the delimiter after every item: `a\nb\n`.
-//! - `with_separator` writes it between items: `a\nb`.
-//!
-//! The decoder reads either shape. It splits the body on the delimiter, strips it, and yields
-//! the bytes after the last one as the last item. Items are not escaped, so an item that holds
-//! the delimiter decodes as two.
-//!
-//! [`DecodeOptions::max_obj_len`] limits the length of each frame. When no delimiter arrives
-//! within it, the bytes so far are yielded as one item and decoding continues; this is not an
-//! error. A text frame cut this way ends on the last whole character. With no delimiter, every
-//! frame is exactly `max_obj_len` bytes except the last, so with the default limit the whole
-//! body is one item.
+//! `BytesStreamFormat` and `TextStreamFormat` split a body into items on an optional delimiter.
+//! Items are not escaped, so an item that holds the delimiter, or ends in part of a delimiter
+//! that overlaps itself, decodes as more than one. The rustdoc of `BytesStreamFormat` has the
+//! rest.
 //!
 //! [tracing]: https://docs.rs/tracing
-//! [`DecodeOptions::max_obj_len`]: format::DecodeOptions::max_obj_len
 
 #[macro_use]
 mod macros;
 
 pub mod buffer;
 pub mod content_type;
-pub mod envelope;
 pub mod error;
 pub mod format;
 pub mod progress;
@@ -86,7 +72,7 @@ cfg_protobuf! {
 }
 
 cfg_bytes! {
-    pub use bytes_format::{BytesEncoder, BytesStreamFormat, EmptyDelimiterError};
+    pub use bytes_format::{BytesEncoder, BytesStreamFormat};
     pub use bytes_frame_codec::BytesFrameCodec;
     mod bytes_format;
     mod bytes_frame_codec;
@@ -112,6 +98,8 @@ cfg_json! {
     };
     pub use json_array_codec::JsonArrayCodec;
     pub use json_nl_codec::JsonNewLineCodec;
+    pub use envelope::{EmptyJsonPathError, JsonPath};
+    pub mod envelope;
     mod json_array_codec;
     mod json_formats;
     mod json_nl_codec;
@@ -120,7 +108,6 @@ cfg_json! {
 
 pub use buffer::{buffer_bytes, buffer_ready_items};
 pub use content_type::ContentType;
-pub use envelope::{EmptyJsonPathError, JsonPath, StreamFormatEnvelope};
 pub use error::{StreamError, StreamErrorKind};
 pub use format::{
     DecodeOptions, DefaultFormat, FrameParser, IdentityParser, ItemEncoder, StreamFormat,

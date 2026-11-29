@@ -1,6 +1,6 @@
 //! Following a [`JsonPath`] through a JSON document that arrives a few bytes at a time.
 //!
-//! One tokenizer checks every byte of the document, whether it belongs to the streamed array or
+//! One tokeniser checks every byte of the document, whether it belongs to the streamed array or
 //! to a value around it that is skipped, so both are held to the same grammar. The decoder runs
 //! the cursor over the body; the encoder runs it over the serialised envelope to find where the
 //! array goes.
@@ -10,7 +10,7 @@ use crate::error::StreamError;
 
 /// How much deeper than the array the document may nest.
 ///
-/// A skipped value is not buffered, but each level it opens costs the tokenizer a byte of state,
+/// A skipped value is not buffered, but each level it opens costs the tokeniser a byte of state,
 /// so without a bound a body of `[[[[…` would grow that state as fast as an unlimited buffer.
 const MAX_NESTING_BELOW_ARRAY: usize = 128;
 
@@ -170,8 +170,11 @@ impl JsonPathCursor {
             (Phase::Seeking { level, .. }, Token::KeyEnd) => {
                 if let Some(mut raw) = self.key.take() {
                     raw.push(byte);
-                    let key: String = serde_json::from_slice(&raw).map_err(StreamError::codec)?;
-                    if key == self.segments()[level] {
+                    // A lone surrogate passes the tokeniser but not serde_json: such a key is
+                    // not the path's.
+                    let is_path_key = serde_json::from_slice::<String>(&raw)
+                        .is_ok_and(|key| key == self.segments()[level]);
+                    if is_path_key {
                         self.phase = Phase::Expecting { level: level + 1 };
                     }
                 }
@@ -303,8 +306,8 @@ impl NumberState {
     }
 }
 
-/// Strings are checked the way serde_json checks a string it ignores: escapes and control
-/// characters, but neither UTF-8 nor the pairing of `\u` surrogates.
+/// Checks the grammar one byte at a time. [`JsonArrayCodec`](crate::JsonArrayCodec) says what
+/// it accepts.
 #[derive(Debug, Clone)]
 struct Tokenizer {
     containers: Vec<Container>,

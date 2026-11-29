@@ -38,7 +38,6 @@ impl JsonPath {
         Ok(Self { segments })
     }
 
-    #[cfg(feature = "json")]
     pub(crate) fn segments(&self) -> &[String] {
         &self.segments
     }
@@ -78,20 +77,6 @@ impl fmt::Display for EmptyJsonPathError {
 }
 
 impl std::error::Error for EmptyJsonPathError {}
-
-/// An object to wrap a streamed JSON array in.
-///
-/// The array is emitted at `path` inside `object`, so
-/// `StreamFormatEnvelope { object: Meta { total: 3 }, path: "items".into() }` produces
-/// `{"total":3,"items":[…]}`. See `JsonArrayStreamFormat::with_envelope` for where the array
-/// goes when `object` already has a value at `path`, or lacks the objects on the way to it.
-#[derive(Debug, Clone)]
-pub struct StreamFormatEnvelope<E> {
-    /// The object to wrap the array in.
-    pub object: E,
-    /// Where in `object` the array is emitted.
-    pub path: JsonPath,
-}
 
 #[cfg(test)]
 mod tests {

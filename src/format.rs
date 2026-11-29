@@ -86,9 +86,8 @@ pub trait FrameParser<F, T> {
 
 /// Yields frames unchanged, for formats whose framer already produces items.
 ///
-/// Used by every format whose framing cannot be separated from deserialisation. A JSON array
-/// element is not self-delimiting, so finding its end and parsing it are one operation. Also
-/// used by the bytes format, whose frames are its items.
+/// Used by the JSON formats, whose framers deserialise as they frame, and by the bytes format,
+/// whose frames are its items.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct IdentityParser;
 

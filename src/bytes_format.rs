@@ -8,7 +8,6 @@ use crate::format::{
     StreamFormatEncode,
 };
 use bytes::{Bytes, BytesMut};
-use std::fmt;
 
 const BYTES_CONTENT_TYPE: &str = "application/octet-stream";
 
@@ -18,8 +17,10 @@ const BYTES_CONTENT_TYPE: &str = "application/octet-stream";
 ///
 /// With no delimiter, the default, each item's bytes are written with nothing between them.
 /// [`with_delimiter`] writes the delimiter after every item (`a\nb\n`), and [`with_separator`]
-/// writes it between items (`a\nb`). Items are written as they are, with no escaping: an item
-/// that holds the delimiter is split in two when the body is decoded.
+/// writes it between items (`a\nb`). An empty delimiter is no delimiter. Items are written as
+/// they are, with no escaping: an item that holds the delimiter is split in two when the body is
+/// decoded. A delimiter that overlaps itself, such as `--`, also splits an item that ends in
+/// part of it: `["a-", "b"]` is written as `a---b--` and decodes as `["a", "-b"]`.
 ///
 /// # Decoding
 ///
@@ -33,7 +34,7 @@ const BYTES_CONTENT_TYPE: &str = "application/octet-stream";
 /// decoding continues with the rest of the body; this is not an error. With no delimiter,
 /// every item is exactly `max_obj_len` bytes except the last, so the default of `usize::MAX`
 /// yields the whole body as one item, held in memory until the body ends. A limit of zero is
-/// treated as one.
+/// treated as one, and for text as four, the length of the longest character.
 ///
 /// Items decode as [`Bytes`] split from the read buffer, without a copy.
 ///
@@ -58,11 +59,12 @@ enum DelimiterMode {
 }
 
 impl Delimiter {
-    fn new(bytes: Bytes, mode: DelimiterMode) -> Result<Self, EmptyDelimiterError> {
-        if bytes.is_empty() {
-            return Err(EmptyDelimiterError);
-        }
-        Ok(Self { bytes, mode })
+    /// `None` for an empty `bytes`, which delimits nothing.
+    fn new(bytes: &[u8], mode: DelimiterMode) -> Option<Self> {
+        (!bytes.is_empty()).then(|| Self {
+            bytes: Bytes::copy_from_slice(bytes),
+            mode,
+        })
     }
 }
 
@@ -73,21 +75,19 @@ impl BytesStreamFormat {
     }
 
     /// Writes `delimiter` after every item, and splits on it when decoding.
-    pub fn with_delimiter(
-        mut self,
-        delimiter: impl Into<Bytes>,
-    ) -> Result<Self, EmptyDelimiterError> {
-        self.delimiter = Some(Delimiter::new(delimiter.into(), DelimiterMode::Terminator)?);
-        Ok(self)
+    ///
+    /// An empty `delimiter` is the same as none.
+    pub fn with_delimiter(mut self, delimiter: impl AsRef<[u8]>) -> Self {
+        self.delimiter = Delimiter::new(delimiter.as_ref(), DelimiterMode::Terminator);
+        self
     }
 
     /// Writes `separator` between items, and splits on it when decoding.
-    pub fn with_separator(
-        mut self,
-        separator: impl Into<Bytes>,
-    ) -> Result<Self, EmptyDelimiterError> {
-        self.delimiter = Some(Delimiter::new(separator.into(), DelimiterMode::Separator)?);
-        Ok(self)
+    ///
+    /// An empty `separator` is the same as none.
+    pub fn with_separator(mut self, separator: impl AsRef<[u8]>) -> Self {
+        self.delimiter = Delimiter::new(separator.as_ref(), DelimiterMode::Separator);
+        self
     }
 
     pub(crate) fn frame_codec(&self, options: &DecodeOptions, cut_at: CutAt) -> BytesFrameCodec {
@@ -184,15 +184,3 @@ impl StreamFormatDecode<Bytes> for BytesStreamFormat {
         IdentityParser
     }
 }
-
-/// A delimiter or separator was empty. It must hold at least one byte.
-#[derive(Debug)]
-pub struct EmptyDelimiterError;
-
-impl fmt::Display for EmptyDelimiterError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the delimiter is empty; it must hold at least one byte")
-    }
-}
-
-impl std::error::Error for EmptyDelimiterError {}

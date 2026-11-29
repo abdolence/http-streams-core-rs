@@ -78,11 +78,7 @@ where
             };
 
             if expected_len > self.max_length {
-                return Err(StreamError::new(
-                    StreamErrorKind::MaxLenReachedError,
-                    None,
-                    Some("Max object length reached".into()),
-                ));
+                return Err(StreamError::max_len_reached("Max object length reached"));
             }
 
             if buf.len() < expected_len {

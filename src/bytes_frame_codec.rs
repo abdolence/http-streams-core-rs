@@ -14,7 +14,20 @@ use tokio_util::codec::Decoder;
 pub(crate) enum CutAt {
     AnyByte,
     /// After a whole UTF-8 character, so that each frame of a long line still decodes as text.
+    #[cfg(feature = "text")]
     CharBoundary,
+}
+
+impl CutAt {
+    /// The shortest limit that lets a cut make progress: one byte, or for whole characters the
+    /// four bytes of the longest one.
+    fn min_max_len(self) -> usize {
+        match self {
+            Self::AnyByte => 1,
+            #[cfg(feature = "text")]
+            Self::CharBoundary => 4,
+        }
+    }
 }
 
 /// A [`Decoder`] that yields one frame per delimited record, without its delimiter.
@@ -23,7 +36,7 @@ pub(crate) enum CutAt {
 /// at the end of the body are the last frame.
 #[derive(Debug)]
 pub struct BytesFrameCodec {
-    /// Never empty: built from a validated delimiter.
+    /// Never empty: an empty delimiter is no delimiter.
     delimiter: Option<Finder<'static>>,
     max_len: usize,
     cut_at: CutAt,
@@ -36,8 +49,7 @@ impl BytesFrameCodec {
     pub(crate) fn new(delimiter: Option<&[u8]>, max_len: usize, cut_at: CutAt) -> Self {
         Self {
             delimiter: delimiter.map(|delimiter| Finder::new(delimiter).into_owned()),
-            // A frame cut at the limit must hold at least one byte, or the cut makes no progress.
-            max_len: max_len.max(1),
+            max_len: max_len.max(cut_at.min_max_len()),
             cut_at,
             searched: 0,
         }
@@ -67,6 +79,7 @@ impl BytesFrameCodec {
         if buf.len() >= reach || (at_eof && buf.len() > self.max_len) {
             let end = match self.cut_at {
                 CutAt::AnyByte => self.max_len,
+                #[cfg(feature = "text")]
                 CutAt::CharBoundary => without_partial_char(&buf[..self.max_len]),
             };
             return Some(self.take(buf, end));
@@ -98,20 +111,21 @@ impl Decoder for BytesFrameCodec {
 
 /// The length of `frame` without a UTF-8 character that it ends partway through.
 ///
-/// A frame that is nothing but part of one character is kept whole: cutting it to nothing would
-/// never make progress, and the parser reports it as invalid.
+/// `frame` holds at least four bytes, so the cut never leaves it empty. Bytes that are not UTF-8
+/// at all are kept whole for the parser to report.
+#[cfg(feature = "text")]
 fn without_partial_char(frame: &[u8]) -> usize {
     // A character is at most four bytes, so one cut short starts within the last three.
-    let last_char_start = (frame.len().saturating_sub(3)..frame.len())
+    let last_char_start = (frame.len() - 3..frame.len())
         .rev()
         .find(|&index| frame[index] & 0b1100_0000 != 0b1000_0000);
     match last_char_start {
-        Some(start) if start > 0 => match std::str::from_utf8(&frame[start..]) {
+        Some(start) => match std::str::from_utf8(&frame[start..]) {
             // No `error_len` means the input ended inside a character, rather than holding an
             // invalid one.
             Err(err) if err.error_len().is_none() => start,
             _ => frame.len(),
         },
-        _ => frame.len(),
+        None => frame.len(),
     }
 }

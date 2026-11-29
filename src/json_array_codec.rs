@@ -3,11 +3,11 @@
 //!
 //! Elements of a JSON array are not self-delimiting: there is no marker that says "an element
 //! ends here" without tracking nesting, quoting and escaping. So the body goes through a
-//! tokenizer rather than a delimiter search, and only the bytes of the element in progress are
+//! tokeniser rather than a delimiter search, and only the bytes of the element in progress are
 //! kept.
 
 use crate::envelope::JsonPath;
-use crate::error::{StreamError, StreamErrorKind};
+use crate::error::StreamError;
 use crate::json_path_cursor::{JsonPathCursor, PathEvent};
 use bytes::{Buf, BytesMut};
 use serde::Deserialize;
@@ -24,6 +24,10 @@ use std::marker::PhantomData;
 /// Strings outside the elements are checked the way serde_json checks a string it ignores:
 /// escapes and control characters, but neither UTF-8 nor `\u` surrogate pairs. Nesting more
 /// than 128 levels below the array is an error.
+///
+/// An element that is valid JSON but does not deserialise as `T` is yielded as an error item,
+/// and decoding continues with the next element. A syntax error ends the stream, because the
+/// codec can no longer tell where the next element starts.
 #[derive(Clone, Debug)]
 pub struct JsonArrayCodec<T> {
     max_length: usize,
@@ -46,12 +50,6 @@ impl<T> JsonArrayCodec<T> {
         Self::new(None, max_length)
     }
 
-    /// A codec for the array at `path` inside the body, rejecting any element longer than
-    /// `max_length` bytes.
-    pub fn at_path_with_max_length(path: JsonPath, max_length: usize) -> Self {
-        Self::new(Some(path), max_length)
-    }
-
     pub(crate) fn new(path: Option<JsonPath>, max_length: usize) -> Self {
         Self {
             max_length,
@@ -64,14 +62,10 @@ impl<T> JsonArrayCodec<T> {
 
     fn check_length(&self, element_len: usize) -> Result<(), StreamError> {
         if element_len > self.max_length {
-            return Err(StreamError::new(
-                StreamErrorKind::MaxLenReachedError,
-                None,
-                Some(format!(
-                    "an array element is longer than {} bytes",
-                    self.max_length
-                )),
-            ));
+            return Err(StreamError::max_len_reached(format!(
+                "an array element is longer than {} bytes",
+                self.max_length
+            )));
         }
         Ok(())
     }
@@ -81,8 +75,8 @@ impl<T> tokio_util::codec::Decoder for JsonArrayCodec<T>
 where
     T: for<'de> Deserialize<'de>,
 {
-    /// Always `Ok(_)`: every failure, an element that does not deserialise as `T` included, is
-    /// the decoder's error and ends the stream.
+    /// The inner `Err` is an element that does not deserialise as `T`, which the stream
+    /// survives. The decoder's own error is framing, which ends the stream.
     type Item = Result<T, StreamError>;
     type Error = StreamError;
 
@@ -99,8 +93,9 @@ where
                     self.scanned = 0;
                     self.in_element = false;
                     self.check_length(element.len())?;
-                    let item = serde_json::from_slice(&element).map_err(StreamError::codec)?;
-                    return Ok(Some(Ok(item)));
+                    return Ok(Some(
+                        serde_json::from_slice(&element).map_err(StreamError::codec),
+                    ));
                 }
                 PathEvent::TargetStart { is_array: false } => {
                     return Err(self.cursor.not_an_array_error())

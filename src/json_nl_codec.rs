@@ -36,11 +36,9 @@ impl<T> JsonNewLineCodec<T> {
 /// [`MaxLenReachedError`]: StreamErrorKind::MaxLenReachedError
 fn frame_error(err: LinesCodecError) -> StreamError {
     match err {
-        LinesCodecError::MaxLineLengthExceeded => StreamError::new(
-            StreamErrorKind::MaxLenReachedError,
-            None,
-            Some("Max line length reached".into()),
-        ),
+        LinesCodecError::MaxLineLengthExceeded => {
+            StreamError::max_len_reached("Max line length reached")
+        }
         LinesCodecError::Io(err) => StreamError::from(err),
     }
 }

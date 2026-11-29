@@ -12,8 +12,8 @@ use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
 use http_streams_core::format::{DecodeOptions, StreamFormatDecode, StreamFormatEncode};
 use http_streams_core::{
-    decode_stream, encode_stream, ItemEncoder, JsonArrayCodec, JsonArrayStreamFormat,
-    JsonNewLineStreamFormat, JsonPath, StreamError, StreamErrorKind,
+    decode_stream, encode_stream, ItemEncoder, JsonArrayStreamFormat, JsonNewLineStreamFormat,
+    JsonPath, StreamError, StreamErrorKind,
 };
 use serde::{Deserialize, Serialize};
 use tokio_util::codec::Decoder;
@@ -283,8 +283,6 @@ async fn json_array_decodes_primitives_and_nested_arrays() {
     }
 }
 
-/// JSON-NL keeps going after a bad line; the array format cannot, because `FramedRead` latches
-/// its error state. Both behaviours are load-bearing and documented.
 #[tokio::test]
 async fn json_nl_survives_a_malformed_line() {
     let format = JsonNewLineStreamFormat::new();
@@ -317,21 +315,42 @@ async fn content_type_negotiation() {
     assert!(!nl.accepts_content_type(&ContentType::parse("application/json-seq")));
 }
 
-/// The mirror of `json_nl_survives_a_malformed_line`: for a JSON array a bad element IS
-/// terminal, because the cursor tracks nesting across elements and cannot resynchronise.
+/// Like a JSON Lines record, an element that is valid JSON but not a `T` is an error item of its
+/// own, and the elements after it still decode.
 #[tokio::test]
-async fn json_array_stops_at_a_malformed_element() {
+async fn a_type_mismatch_in_an_element_is_an_error_item_and_decoding_continues() {
     let format = JsonArrayStreamFormat::new();
     let body = br#"[{"id":1,"name":"one"},{"id":"not a number"},{"id":3,"name":"three"}]"#;
-    let results: Vec<Result<Item, StreamError>> = decode_chunked(&format, body, body.len()).await;
 
-    assert!(results[0].is_ok());
-    assert!(results[1].is_err());
-    assert_eq!(
-        results.len(),
-        2,
-        "a JSON array cannot resynchronise, so the stream must end at the first bad element"
-    );
+    for chunk_size in 1..=body.len() {
+        let results: Vec<Result<Item, StreamError>> =
+            decode_chunked(&format, body, chunk_size).await;
+        assert_eq!(results.len(), 3, "failed at chunk size {chunk_size}");
+        assert_eq!(results[0].as_ref().unwrap().id, 1);
+        assert_eq!(
+            results[1].as_ref().unwrap_err().kind(),
+            StreamErrorKind::CodecError
+        );
+        assert_eq!(results[2].as_ref().unwrap().id, 3);
+    }
+}
+
+/// A syntax error is not an element at all: the tokeniser has lost track of the nesting, so
+/// nothing after it can be framed and the stream ends.
+#[tokio::test]
+async fn a_syntax_error_in_an_element_ends_the_stream() {
+    let format = JsonArrayStreamFormat::new();
+    let body = br#"[{"id":1,"name":"one"},{"id":2,,"name":"two"},{"id":3,"name":"three"}]"#;
+
+    for chunk_size in 1..=body.len() {
+        let results: Vec<Result<Item, StreamError>> =
+            decode_chunked(&format, body, chunk_size).await;
+        assert_eq!(
+            items_then_error(results),
+            (vec![items().remove(0)], Some(StreamErrorKind::CodecError)),
+            "failed at chunk size {chunk_size}"
+        );
+    }
 }
 
 /// A stray `}` at the top level used to underflow the nesting counter: a panic in debug, and
@@ -500,7 +519,9 @@ async fn max_obj_len_limits_array_elements_only() {
 
 #[test]
 fn skipped_bytes_leave_the_buffer() {
-    let mut codec = JsonArrayCodec::<Item>::at_path_with_max_length("items".into(), 64);
+    let format = JsonArrayStreamFormat::at_path("items");
+    let mut codec =
+        StreamFormatDecode::<Item>::framer(&format, &DecodeOptions::new().max_obj_len(64));
     let mut buf = BytesMut::from(format!(r#"{{"meta":{{"text":"{}"#, "x".repeat(4096)).as_str());
 
     assert!(codec.decode(&mut buf).unwrap().is_none());
@@ -553,6 +574,23 @@ async fn brackets_and_quotes_inside_skipped_strings_are_not_structure() {
     for chunk_size in 1..=body.len() {
         let decoded: Vec<String> = unwrap_all(decode_chunked(&format, body, chunk_size).await);
         assert_eq!(decoded, ["a\"]", "b"], "failed at chunk size {chunk_size}");
+    }
+}
+
+/// serde_json refuses a lone surrogate in a string it deserialises but not in one it skips, so
+/// a key that is valid JSON syntax can still fail to decode. It is simply not the path's key.
+#[tokio::test]
+async fn a_sibling_key_that_does_not_decode_is_skipped() {
+    let format = JsonArrayStreamFormat::at_path("items");
+    let body = br#"{"x\ud800":1,"items":[42]}"#;
+
+    for chunk_size in 1..=body.len() {
+        let results = decode_chunked::<u32, _>(&format, body, chunk_size).await;
+        assert_eq!(
+            items_then_error(results),
+            (vec![42], None),
+            "failed at chunk size {chunk_size}"
+        );
     }
 }
 

@@ -91,9 +91,9 @@ Every format can encode and decode.
 
 Bytes and text have no delimiter by default, so items are written back to back.
 `with_delimiter("\n")` writes the delimiter after every item, and `with_separator("\n")` writes
-it between items. The decoder reads both and strips the delimiter. A frame that reaches
-`max_obj_len` with no delimiter is yielded at the limit, and decoding continues with the rest
-of the body.
+it between items. Items are not escaped, so an item that holds the delimiter, or ends in part
+of a delimiter that overlaps itself, decodes as more than one. The `BytesStreamFormat` rustdoc
+covers decoding and the length limit.
 
 The `default` features do not include any formats, so enable the ones you need.
 
@@ -107,8 +107,9 @@ where records begin cannot resynchronise, and `FramedRead` ends the stream.
 A *parser* turns one framed record into an item. Its errors are not terminal, and the stream
 continues with the next record.
 
-So a JSON lines body with one unparseable line reports that line and carries on, while a JSON
-array with one unparseable element stops, because its elements are not independently framed.
+So a JSON lines body with one unparseable line reports that line and carries on, and so does a
+JSON array with one element that is valid JSON but not the expected type. A JSON array with a
+syntax error stops, because the framer can no longer tell where the next element starts.
 
 Keeping the framer free of the item type also matters for the API of the crates built on this
 one: a decoder that structurally mentions `T` forces a `T: 'b` bound onto every caller's public

@@ -54,9 +54,18 @@ impl StreamError {
         Self::new(StreamErrorKind::CodecError, Some(source.into()), None)
     }
 
-    #[cfg(feature = "json")]
-    pub(crate) fn codec_message(message: impl Into<String>) -> Self {
+    /// A codec error described by `message` alone, with no underlying cause.
+    pub fn codec_message(message: impl Into<String>) -> Self {
         Self::new(StreamErrorKind::CodecError, None, Some(message.into()))
+    }
+
+    /// A [`MaxLenReachedError`](StreamErrorKind::MaxLenReachedError) described by `message`.
+    pub fn max_len_reached(message: impl Into<String>) -> Self {
+        Self::new(
+            StreamErrorKind::MaxLenReachedError,
+            None,
+            Some(message.into()),
+        )
     }
 
     /// An I/O error carrying `source` as its cause.

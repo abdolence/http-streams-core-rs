@@ -1,3 +1,5 @@
+#![cfg(any(feature = "protobuf", feature = "arrow"))]
+
 //! Framing and round-trip tests for the binary formats.
 
 use bytes::Bytes;

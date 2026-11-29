@@ -1,8 +1,8 @@
 //! JSON array and JSON Lines, both directions.
 
 use crate::content_type::ContentType;
-use crate::envelope::{JsonPath, StreamFormatEnvelope};
-use crate::error::{StreamError, StreamErrorKind};
+use crate::envelope::JsonPath;
+use crate::error::StreamError;
 use crate::format::{
     DecodeOptions, DefaultFormat, IdentityParser, ItemEncoder, StreamFormat, StreamFormatDecode,
     StreamFormatEncode,
@@ -12,7 +12,6 @@ use crate::json_nl_codec::JsonNewLineCodec;
 use crate::json_path_cursor::{JsonPathCursor, PathEvent};
 use bytes::{BufMut, BytesMut};
 use serde::{Deserialize, Serialize};
-use std::io::Write;
 
 const JSON_ARRAY_BEGIN: &[u8] = b"[";
 const JSON_ARRAY_END: &[u8] = b"]";
@@ -51,7 +50,11 @@ where
 enum ArrayPlacement<E> {
     Root,
     Path(JsonPath),
-    Envelope(StreamFormatEnvelope<E>),
+    /// `object` is serialised once per body, and the array is spliced into it at `path`.
+    Envelope {
+        object: E,
+        path: JsonPath,
+    },
 }
 
 impl JsonArrayStreamFormat {
@@ -91,10 +94,10 @@ impl JsonArrayStreamFormat {
         E: Serialize,
     {
         JsonArrayStreamFormat {
-            placement: ArrayPlacement::Envelope(StreamFormatEnvelope {
+            placement: ArrayPlacement::Envelope {
                 object: envelope,
                 path: path.into(),
-            }),
+            },
         }
     }
 }
@@ -214,14 +217,10 @@ where
     }
 
     fn encode(&mut self, item: &T, index: u64, buf: &mut BytesMut) -> Result<(), StreamError> {
-        let mut writer = buf.writer();
         if index != 0 {
-            writer.write_all(JSON_SEP).map_err(|err| {
-                StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None)
-            })?;
+            buf.extend_from_slice(JSON_SEP);
         }
-        serde_json::to_writer(&mut writer, item)
-            .map_err(|err| StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None))
+        serde_json::to_writer(buf.writer(), item).map_err(StreamError::codec)
     }
 
     fn epilogue(&mut self, buf: &mut BytesMut) -> Result<(), StreamError> {
@@ -241,9 +240,9 @@ where
         let framing = match &self.placement {
             ArrayPlacement::Root => Ok(ArrayFraming::bare()),
             ArrayPlacement::Path(path) => ArrayFraming::spliced(b"{}", path),
-            ArrayPlacement::Envelope(envelope) => serde_json::to_vec(&envelope.object)
+            ArrayPlacement::Envelope { object, path } => serde_json::to_vec(object)
                 .map_err(StreamError::codec)
-                .and_then(|document| ArrayFraming::spliced(&document, &envelope.path)),
+                .and_then(|document| ArrayFraming::spliced(&document, path)),
         };
         JsonArrayEncoder {
             framing: framing.map_err(Some),
@@ -263,8 +262,9 @@ where
     fn framer(&self, options: &DecodeOptions) -> Self::Framer {
         let path = match &self.placement {
             ArrayPlacement::Root => None,
-            ArrayPlacement::Path(path)
-            | ArrayPlacement::Envelope(StreamFormatEnvelope { path, .. }) => Some(path.clone()),
+            ArrayPlacement::Path(path) | ArrayPlacement::Envelope { path, .. } => {
+                Some(path.clone())
+            }
         };
         JsonArrayCodec::new(path, options.max_obj_len)
     }
@@ -314,13 +314,9 @@ where
     T: Serialize,
 {
     fn encode(&mut self, item: &T, _index: u64, buf: &mut BytesMut) -> Result<(), StreamError> {
-        let mut writer = buf.writer();
-        serde_json::to_writer(&mut writer, item).map_err(|err| {
-            StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None)
-        })?;
-        writer
-            .write_all(JSON_NL_SEP)
-            .map_err(|err| StreamError::new(StreamErrorKind::CodecError, Some(Box::new(err)), None))
+        serde_json::to_writer(buf.writer(), item).map_err(StreamError::codec)?;
+        buf.extend_from_slice(JSON_NL_SEP);
+        Ok(())
     }
 }
 

@@ -1,6 +1,6 @@
 //! UTF-8 text, optionally delimited, both directions.
 
-use crate::bytes_format::{BytesEncoder, BytesStreamFormat, EmptyDelimiterError};
+use crate::bytes_format::{BytesEncoder, BytesStreamFormat};
 use crate::bytes_frame_codec::{BytesFrameCodec, CutAt};
 use crate::content_type::ContentType;
 use crate::error::StreamError;
@@ -19,7 +19,8 @@ const TEXT_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 /// Two things differ from bytes:
 ///
 /// - a frame cut at the length limit ends after the last whole character, so it may be up to
-///   three bytes short of the limit, and the rest of the character opens the next frame;
+///   three bytes short of the limit, and the rest of the character opens the next frame. A
+///   limit under four bytes is treated as four, so that no character is split;
 /// - a frame that is not valid UTF-8 is yielded as a [`StreamErrorKind::CodecError`] item, and
 ///   decoding continues with the next frame.
 ///
@@ -37,13 +38,13 @@ impl TextStreamFormat {
     ///
     /// The delimiter is text too, so in valid UTF-8 it can only ever match on a character
     /// boundary.
-    pub fn with_delimiter(self, delimiter: impl Into<String>) -> Result<Self, EmptyDelimiterError> {
-        Ok(Self(self.0.with_delimiter(delimiter.into())?))
+    pub fn with_delimiter(self, delimiter: impl AsRef<str>) -> Self {
+        Self(self.0.with_delimiter(delimiter.as_ref()))
     }
 
     /// Writes `separator` between items, and splits on it when decoding.
-    pub fn with_separator(self, separator: impl Into<String>) -> Result<Self, EmptyDelimiterError> {
-        Ok(Self(self.0.with_separator(separator.into())?))
+    pub fn with_separator(self, separator: impl AsRef<str>) -> Self {
+        Self(self.0.with_separator(separator.as_ref()))
     }
 }
 

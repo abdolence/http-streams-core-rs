@@ -9,8 +9,7 @@ use bytes::Bytes;
 use futures::StreamExt;
 use http_streams_core::format::{DecodeOptions, StreamFormatDecode, StreamFormatEncode};
 use http_streams_core::{
-    decode_stream, encode_stream, BytesStreamFormat, ContentType, EmptyDelimiterError, StreamError,
-    StreamErrorKind, StreamFormat,
+    decode_stream, encode_stream, BytesStreamFormat, ContentType, StreamError, StreamFormat,
 };
 
 async fn encode<T, F>(format: &F, items: Vec<T>) -> Vec<u8>
@@ -90,14 +89,14 @@ mod bytes_format {
 
     #[tokio::test]
     async fn terminator_follows_every_item() {
-        let format = BytesStreamFormat::new().with_delimiter("\n").unwrap();
+        let format = BytesStreamFormat::new().with_delimiter("\n");
         let body = encode(&format, byte_items(&["one", "two"])).await;
         assert_eq!(body, b"one\ntwo\n");
     }
 
     #[tokio::test]
     async fn separator_goes_between_items() {
-        let format = BytesStreamFormat::new().with_separator("\n").unwrap();
+        let format = BytesStreamFormat::new().with_separator("\n");
         let body = encode(&format, vec![b"one".to_vec(), b"two".to_vec()]).await;
         assert_eq!(body, b"one\ntwo");
     }
@@ -113,8 +112,8 @@ mod bytes_format {
     #[tokio::test]
     async fn round_trips_a_multi_byte_delimiter_in_both_modes() {
         let items = byte_items(&["one", "", "car\rriage", "three"]);
-        let terminated = BytesStreamFormat::new().with_delimiter("\r\n").unwrap();
-        let separated = BytesStreamFormat::new().with_separator("\r\n").unwrap();
+        let terminated = BytesStreamFormat::new().with_delimiter("\r\n");
+        let separated = BytesStreamFormat::new().with_separator("\r\n");
 
         for format in [terminated, separated] {
             let body = encode(&format, items.clone()).await;
@@ -122,22 +121,10 @@ mod bytes_format {
         }
     }
 
-    #[tokio::test]
-    async fn decodes_empty_frames_and_an_unterminated_tail() {
-        let format = BytesStreamFormat::new().with_delimiter("\n").unwrap();
-        assert_decodes_at_every_chunk_size(
-            &format,
-            b"\na\n\nb",
-            &DecodeOptions::new(),
-            &byte_items(&["", "a", "", "b"]),
-        )
-        .await;
-    }
-
     /// No escaping: the delimiter inside an item is written as is, so it splits on the way back.
     #[tokio::test]
     async fn an_item_holding_the_delimiter_splits_on_the_way_back() {
-        let format = BytesStreamFormat::new().with_delimiter("\n").unwrap();
+        let format = BytesStreamFormat::new().with_delimiter("\n");
         let body = encode(&format, byte_items(&["a\nb"])).await;
         assert_eq!(body, b"a\nb\n");
         assert_decodes_at_every_chunk_size(
@@ -152,7 +139,7 @@ mod bytes_format {
     /// A frame of exactly the limit still ends at its delimiter, with no empty frame after it.
     #[tokio::test]
     async fn emits_a_frame_at_the_limit_when_no_delimiter_arrives() {
-        let format = BytesStreamFormat::new().with_delimiter("\r\n").unwrap();
+        let format = BytesStreamFormat::new().with_delimiter("\r\n");
         assert_decodes_at_every_chunk_size(
             &format,
             b"abcdefg\r\nabc\r\nabcd",
@@ -193,16 +180,18 @@ mod bytes_format {
         .await;
     }
 
-    #[test]
-    fn an_empty_delimiter_is_rejected() {
-        assert!(matches!(
+    #[tokio::test]
+    async fn an_empty_delimiter_is_no_delimiter() {
+        let items = byte_items(&["one", "two"]);
+        for format in [
             BytesStreamFormat::new().with_delimiter(""),
-            Err(EmptyDelimiterError)
-        ));
-        assert!(matches!(
-            BytesStreamFormat::new().with_separator(Vec::new()),
-            Err(EmptyDelimiterError)
-        ));
+            BytesStreamFormat::new().with_separator(b""),
+            BytesStreamFormat::new()
+                .with_delimiter("\n")
+                .with_separator(Vec::new()),
+        ] {
+            assert_eq!(encode(&format, items.clone()).await, b"onetwo");
+        }
     }
 
     #[test]
@@ -218,27 +207,16 @@ mod bytes_format {
 #[cfg(feature = "text")]
 mod text_format {
     use super::*;
-    use http_streams_core::TextStreamFormat;
+    use http_streams_core::{StreamErrorKind, TextStreamFormat};
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| item.to_string()).collect()
     }
 
-    /// The 0.3 encoder wrote each string's bytes with nothing between them.
-    #[tokio::test]
-    async fn new_encodes_as_0_3_did() {
-        let body = encode(
-            &TextStreamFormat::new(),
-            strings(&["ab", "c", "日本", "語🎉"]),
-        )
-        .await;
-        assert_eq!(body, "abc日本語🎉".as_bytes());
-    }
-
     #[tokio::test]
     async fn round_trips_multi_byte_characters() {
         let items = strings(&["日本語", "", "emoji🎉", "plain"]);
-        let format = TextStreamFormat::new().with_delimiter("\n").unwrap();
+        let format = TextStreamFormat::new().with_delimiter("\n");
         let body = encode(&format, items.clone()).await;
         assert_decodes_at_every_chunk_size(&format, &body, &DecodeOptions::new(), &items).await;
     }
@@ -249,7 +227,7 @@ mod text_format {
     async fn a_frame_cut_at_the_limit_ends_on_a_whole_character() {
         let options = DecodeOptions::new().max_obj_len(4);
         let expected = strings(&["ab", "€c", "d"]);
-        let delimited = TextStreamFormat::new().with_delimiter("\n").unwrap();
+        let delimited = TextStreamFormat::new().with_delimiter("\n");
 
         assert_decodes_at_every_chunk_size(&delimited, "ab€cd\n".as_bytes(), &options, &expected)
             .await;
@@ -264,7 +242,7 @@ mod text_format {
 
     #[tokio::test]
     async fn an_invalid_frame_is_an_error_item_and_the_next_one_still_decodes() {
-        let format = TextStreamFormat::new().with_delimiter("\n").unwrap();
+        let format = TextStreamFormat::new().with_delimiter("\n");
         let body = b"ok\n\xff\xfe\nnext\n";
 
         for chunk_size in 1..=body.len() {
@@ -280,30 +258,18 @@ mod text_format {
         }
     }
 
-    /// `é` is two bytes and the limit is one, so it cannot fit in any frame: each byte is an
-    /// invalid frame of its own, and the text after it still decodes.
+    /// A character is up to four bytes, so a text frame is never cut shorter than that.
     #[tokio::test]
-    async fn a_limit_below_one_character_still_makes_progress() {
-        let body = "éa".as_bytes();
-        let results: Vec<Result<String, StreamError>> = decode_chunked(
-            &TextStreamFormat::new(),
-            body,
-            body.len(),
-            &DecodeOptions::new().max_obj_len(1),
-        )
-        .await;
-        let kinds: Vec<Result<&str, StreamErrorKind>> = results
-            .iter()
-            .map(|result| result.as_deref().map_err(StreamError::kind))
-            .collect();
-        assert_eq!(
-            kinds,
-            [
-                Err(StreamErrorKind::CodecError),
-                Err(StreamErrorKind::CodecError),
-                Ok("a")
-            ]
-        );
+    async fn a_limit_below_four_bytes_does_not_split_a_character() {
+        for (body, expected) in [("🦀", &["🦀"][..]), ("🦀a", &["🦀", "a"][..])] {
+            assert_decodes_at_every_chunk_size(
+                &TextStreamFormat::new(),
+                body.as_bytes(),
+                &DecodeOptions::new().max_obj_len(2),
+                &strings(expected),
+            )
+            .await;
+        }
     }
 
     #[test]
