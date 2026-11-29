@@ -109,7 +109,6 @@ pub type StreamErrorHandler = Arc<dyn Fn(&StreamError) + Send + Sync + 'static>;
 pub type StreamProgressHandler = Arc<dyn Fn(&StreamProgress) + Send + Sync + 'static>;
 
 /// How a stream reports its progress and errors, whichever direction it flows.
-///
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct ProgressOptions {

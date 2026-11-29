@@ -29,11 +29,6 @@ impl StreamError {
         self.kind
     }
 
-    /// The actual error that occurred.
-    pub fn source(&self) -> Option<&BoxedError> {
-        self.source.as_ref()
-    }
-
     /// The message associated with the error.
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
@@ -169,7 +164,7 @@ mod tests {
     fn the_cause_is_reachable_through_the_error_trait() {
         let err = StreamError::codec(std::io::Error::other("cause"));
 
-        let source = Error::source(&err).expect("the cause is the error's source");
+        let source = err.source().expect("the cause is the error's source");
         assert!(source.downcast_ref::<std::io::Error>().is_some());
     }
 }

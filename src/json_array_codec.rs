@@ -29,7 +29,8 @@ use tokio_util::io::StreamReader;
 /// errors, reported once the elements before the fault have been yielded.
 ///
 /// With a path, the array must be at that path and the document around it is checked as it
-/// arrives, then discarded rather than buffered, so [`DecodeOptions::max_obj_len`] limits array elements only.
+/// arrives, then discarded rather than buffered, so [`DecodeOptions::max_obj_len`] limits array
+/// elements only.
 /// Strings outside the elements are checked the way serde_json checks a string it ignores:
 /// escapes and control characters, but neither UTF-8 nor `\u` surrogate pairs. Nesting more
 /// than 128 levels below the array is an error.
@@ -168,7 +169,6 @@ where
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let frame = ready!(self.frames.poll_next_unpin(cx));
         Poll::Ready(match frame {
-            Some(Ok(element)) => Some(Ok(element)),
             Some(Err(err)) => {
                 self.envelope = None;
                 Some(Err(err))
@@ -183,6 +183,7 @@ where
                 }
                 None
             }
+            element => element,
         })
     }
 }

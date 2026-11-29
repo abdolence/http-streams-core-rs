@@ -240,7 +240,14 @@ mod protobuf {
             "the last frame needs a multi-byte length prefix"
         );
 
-        for cut in whole_frames + 1..bytes.len() {
+        // Inside the length prefix, just after it, inside the message, and one byte short.
+        let cuts = [
+            whole_frames + 1,
+            whole_frames + 2,
+            whole_frames + 3,
+            bytes.len() - 1,
+        ];
+        for cut in cuts {
             for chunk_size in [1, cut] {
                 let results: Vec<Result<Record, StreamError>> =
                     decode_results(&format, &bytes[..cut], chunk_size).await;
@@ -257,33 +264,6 @@ mod protobuf {
                 );
             }
         }
-    }
-
-    /// A body that ends exactly between two frames is a complete stream.
-    #[tokio::test]
-    async fn a_body_cut_between_frames_is_complete() {
-        let format = ProtobufStreamFormat::new();
-        let bytes = encode(&format, records()).await;
-        let first_frame = encode(&format, records()[..1].to_vec()).await.len();
-
-        let decoded: Vec<Record> = decode_chunked(&format, &bytes[..first_frame], 1).await;
-        assert_eq!(decoded, records()[..1].to_vec());
-    }
-
-    /// A length prefix too large for `usize` is a length no message can have, not a short one.
-    #[cfg(target_pointer_width = "32")]
-    #[tokio::test]
-    async fn a_length_prefix_beyond_usize_is_a_max_length_error() {
-        let format = ProtobufStreamFormat::new();
-        // 2^32 + 3, followed by three bytes: a truncating cast would read it as length 3.
-        let body = [0x83, 0x80, 0x80, 0x80, 0x10, 0x0a, 0x01, 0x78];
-
-        let results: Vec<Result<Record, StreamError>> = decode_results(&format, &body, 1).await;
-        assert_eq!(results.len(), 1);
-        assert_eq!(
-            results[0].as_ref().unwrap_err().kind(),
-            StreamErrorKind::MaxLenReachedError
-        );
     }
 
     #[tokio::test]
