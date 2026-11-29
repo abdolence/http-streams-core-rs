@@ -11,7 +11,7 @@ use tokio_util::codec::Decoder;
 
 /// Where a frame cut at the length limit may end.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum CutAt {
+pub enum CutAt {
     AnyByte,
     /// After a whole UTF-8 character, so that each frame of a long line still decodes as text.
     #[cfg(feature = "text")]

@@ -19,7 +19,7 @@ const MAX_NESTING_BELOW_ARRAY: usize = 128;
 const MAX_ESCAPED_BYTES_PER_KEY_BYTE: usize = 6;
 
 /// What the cursor found, reported right after the byte that showed it.
-pub(crate) enum PathEvent {
+pub enum PathEvent {
     /// The value at the path has started with the byte just consumed.
     TargetStart { is_array: bool },
     /// The value at the path has ended with the bytes consumed so far.
@@ -49,7 +49,7 @@ enum Phase {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct JsonPathCursor {
+pub struct JsonPathCursor {
     tokenizer: Tokenizer,
     path: Option<JsonPath>,
     phase: Phase,
@@ -59,7 +59,7 @@ pub(crate) struct JsonPathCursor {
 
 impl JsonPathCursor {
     /// A cursor for the value at `path`, or for the root value when there is no path.
-    pub(crate) fn new(path: Option<JsonPath>) -> Self {
+    pub fn new(path: Option<JsonPath>) -> Self {
         let array_level = path.as_ref().map_or(0, |path| path.segments().len());
         Self {
             tokenizer: Tokenizer::new(array_level + 1 + MAX_NESTING_BELOW_ARRAY),
@@ -73,7 +73,7 @@ impl JsonPathCursor {
     ///
     /// After an end event `*pos` is just past the value's last byte, and after a start event
     /// just past its first.
-    pub(crate) fn next_event(
+    pub fn next_event(
         &mut self,
         input: &[u8],
         pos: &mut usize,
@@ -90,19 +90,19 @@ impl JsonPathCursor {
         Ok(None)
     }
 
-    pub(crate) fn is_complete(&self) -> bool {
+    pub fn is_complete(&self) -> bool {
         self.tokenizer.is_complete()
     }
 
-    pub(crate) fn not_an_array_error(&self) -> StreamError {
+    pub fn not_an_array_error(&self) -> StreamError {
         StreamError::codec_message(format!("{} is not an array", self.target_name()))
     }
 
-    pub(crate) fn key_missing_error(&self) -> StreamError {
+    pub fn key_missing_error(&self) -> StreamError {
         StreamError::codec_message(format!("the JSON document has no {}", self.target_name()))
     }
 
-    pub(crate) fn unfinished_error(&self) -> StreamError {
+    pub fn unfinished_error(&self) -> StreamError {
         let target = self.target_name();
         StreamError::codec_message(match self.phase {
             Phase::Expecting { .. } | Phase::Seeking { .. } => {
